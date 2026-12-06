@@ -96,8 +96,11 @@ export function buildPrintPredictionViewModel(printPred) {
 // Since the 2026-12-06 three-way read, implied_probability is the chosen outcome's own probability:
 // P(above forecast) for higher, P(below) for lower, P(exactly the forecast) for in_line. An in_line read
 // means neither side passed 55%, not that in line is likely, so it is worded as "no clear side".
+// A row stored before that (p_in_line explicitly null) holds one strike's yes price and a direction
+// from the old rule, whose "lower" was the bug this fixed: it is shown as an older read, no direction.
 export function kalshiReadWording(kalshi) {
   const pct = Math.round(kalshi.implied_probability * 100);
+  if (kalshi.p_in_line === null) return { lead: "", label: "older single-strike read", detail: `${pct}% yes at the nearest strike` };
   if (kalshi.implied_direction === "higher") return { lead: "likely", label: "HIGHER than forecast", detail: `${pct}% implied` };
   if (kalshi.implied_direction === "lower") return { lead: "likely", label: "LOWER than forecast", detail: `${pct}% implied` };
   return { lead: "", label: "no clear side vs forecast", detail: `${pct}% exactly in line` };

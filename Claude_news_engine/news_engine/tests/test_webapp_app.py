@@ -975,6 +975,26 @@ def test_predictions_includes_trend_signal_and_kalshi_read_when_present():
             assert event["trend_signal"]["direction"] == "higher"
             assert event["kalshi_read"] is not None
             assert event["kalshi_read"]["implied_direction"] in ("higher", "lower", "in_line")
+            # An old-style read carries no split; the API says so with explicit nulls (the card's cue).
+            assert event["kalshi_read"]["p_in_line"] is None
+            assert event["kalshi_read"]["p_higher"] is None and event["kalshi_read"]["p_lower"] is None
+
+            # A three-way read replaces it and its split reaches the API.
+            @dataclass
+            class _FakeSplitRead(_FakeKalshiRead):
+                p_higher: float = 0.62
+                p_in_line: float = 0.2
+                p_lower: float = 0.18
+
+            bconn = backtest_store.get_connection(backtest_db_path)
+            backtest_store.record_kalshi_read_if_changed(
+                bconn, events[0].title, events[0].event_time_utc,
+                _FakeSplitRead(strike=0.3, implied_direction="higher", implied_probability=0.62, open_interest=100.0),
+                now=events[0].event_time_utc + dt.timedelta(minutes=1),
+            )
+            bconn.close()
+            event = client.get("/api/predictions").get_json()["predictions"][0]["events"][0]
+            assert (event["kalshi_read"]["p_higher"], event["kalshi_read"]["p_in_line"], event["kalshi_read"]["p_lower"]) == (0.62, 0.2, 0.18)
     print("PASS\n")
 
 

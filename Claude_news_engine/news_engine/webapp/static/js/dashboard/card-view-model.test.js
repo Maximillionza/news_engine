@@ -25,6 +25,20 @@ test("buildKalshiReadViewModel: an in_line read is 'no clear side', never 'likel
   assert.equal(buildKalshiReadViewModel(null), null);
 });
 
+test("buildKalshiReadViewModel: a row from before the three-way read shows no direction", () => {
+  // The 2026-12-01 Unemployment Rate row: stored 'lower' from a 35.5% yes at the forecast strike.
+  const vm = buildKalshiReadViewModel({ implied_direction: "lower", implied_probability: 0.355, open_interest: 4331.7,
+                                        p_higher: null, p_in_line: null, p_lower: null });
+  assert.deepEqual(vm, { lead: "", label: "older single-strike read", detail: "36% yes at the nearest strike", openInterest: 4332 });
+  const panel = buildBreakdownPanelViewModel({ kalshi_read: { implied_direction: "in_line", implied_probability: 0.5,
+                                                              open_interest: 10, p_in_line: null } });
+  assert.equal(panel.rows[0].text, "Kalshi market: older single-strike read (50% yes at the nearest strike)");
+  // A three-way row with a real 0 in-line share is not mistaken for an old one.
+  const zero = buildKalshiReadViewModel({ implied_direction: "in_line", implied_probability: 0, open_interest: 10,
+                                          p_higher: 0.5, p_in_line: 0, p_lower: 0.5 });
+  assert.equal(zero.label, "no clear side vs forecast");
+});
+
 test("buildBreakdownPanelViewModel words the Kalshi row the same way as the card", () => {
   const side = buildBreakdownPanelViewModel({ kalshi_read: { implied_direction: "lower", implied_probability: 0.69, open_interest: 50 } });
   assert.equal(side.rows[0].text, "Kalshi market: likely LOWER than forecast (69% implied)");
