@@ -32,24 +32,24 @@ def _fake_multi_events_response(*event_tickers):
     return {"events": [{"event_ticker": t} for t in event_tickers]}
 
 
-def _fake_markets_response(strikes):
-    """strikes: list of (floor_strike, yes_bid, yes_ask, open_interest_fp) tuples."""
+def _fake_markets_response(strikes, strike_type="greater"):
+    """strikes: list of (floor_strike, yes_bid, yes_ask, open_interest_fp) tuples, all of one strike_type."""
     return {
         "markets": [
             {
                 "floor_strike": s, "yes_bid_dollars": str(bid), "yes_ask_dollars": str(ask),
-                "open_interest_fp": str(oi),
+                "open_interest_fp": str(oi), "strike_type": strike_type,
             }
             for s, bid, ask, oi in strikes
         ]
     }
 
 
-def _read(strikes, target_strike, tick, series="KXU3", event="KXU3-26NOV"):
+def _read(strikes, target_strike, tick, series="KXU3", event="KXU3-26NOV", strike_type="greater"):
     with patch.object(kalshi_feed.requests, "get") as mock_get:
         mock_get.side_effect = [
             _fake_response(_fake_events_response(event)),
-            _fake_response(_fake_markets_response(strikes)),
+            _fake_response(_fake_markets_response(strikes, strike_type)),
         ]
         return kalshi_feed.get_market_read(series, dt.date(2026, 11, 1), target_strike=target_strike, tick=tick)
 
@@ -117,6 +117,28 @@ def test_get_market_read_crossed_quotes_are_made_non_increasing():
     result = _read([(0.1, "0.49", "0.51", "50"), (0.2, "0.69", "0.71", "50")], target_strike=0.2, tick=0.1)
     assert abs(result.p_higher - 0.5) < 1e-9 and abs(result.p_lower - 0.5) < 1e-9
     assert result.implied_direction == "in_line"
+    print("PASS\n")
+
+
+def test_get_market_read_at_least_ladder_is_shifted_one_step():
+    print("=== kalshi_feed: an 'at least X' ladder (KXISMPMI, KXJOBLESSCLAIMS) is read as 'above X - tick' ===")
+    # Review case: ISM forecast 49.0. 'At least 49' = 0.58 already holds a 49.0 print, so it is not
+    # P(higher). As 'above': 47.9 -> .85, 48.9 -> .58, 49.9 -> .25. S(49.0) = .58 - .33 * 0.1 = .547,
+    # P(below 49.0) = 1 - S(48.9) = .42: no side over 0.55, in line (the unshifted read said 'higher' .58).
+    strikes = [(48, "0.84", "0.86", "100"), (49, "0.57", "0.59", "100"), (50, "0.24", "0.26", "100")]
+    result = _read(strikes, target_strike=49.0, tick=0.1, series="KXISMPMI", event="KXISMPMI-26NOV",
+                   strike_type="greater_or_equal")
+    assert result is not None
+    assert abs(result.p_higher - 0.547) < 1e-9
+    assert abs(result.p_lower - 0.42) < 1e-9
+    assert result.implied_direction == "in_line"
+    print("PASS\n")
+
+
+def test_get_market_read_refuses_an_unknown_strike_type():
+    print("=== kalshi_feed: a strike_type other than greater / greater_or_equal (or none) gives no read ===")
+    for kind in ("less", "between", None):
+        assert _read(_U3_LADDER, target_strike=4.1, tick=0.1, strike_type=kind) is None, kind
     print("PASS\n")
 
 
@@ -470,6 +492,8 @@ if __name__ == "__main__":
     test_get_market_read_interpolates_between_strikes()
     test_get_market_read_needs_liquid_strikes_on_both_sides_of_the_band()
     test_get_market_read_crossed_quotes_are_made_non_increasing()
+    test_get_market_read_at_least_ladder_is_shifted_one_step()
+    test_get_market_read_refuses_an_unknown_strike_type()
     test_get_market_read_rejects_a_non_positive_tick()
     test_get_market_read_returns_none_when_no_events()
     test_get_market_read_returns_none_when_no_markets()

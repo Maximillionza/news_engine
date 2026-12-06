@@ -33,6 +33,9 @@ class _FakeKalshiRead:
     implied_direction: str
     implied_probability: float
     open_interest: float
+    p_higher: Optional[float] = None
+    p_in_line: Optional[float] = None
+    p_lower: Optional[float] = None
 
 
 def test_record_and_count_predictions():
@@ -530,6 +533,58 @@ def test_record_kalshi_read_if_changed_writes_on_direction_flip():
 
         latest = store.get_latest_kalshi_read(conn, "CPI m/m", event_time)
         assert latest.implied_direction == "lower"
+        conn.close()
+    print("PASS\n")
+
+
+def test_record_kalshi_read_replaces_an_old_single_strike_row_on_the_same_direction():
+    print("=== backtest_store: a three-way read replaces an old single-strike latest row even with the same direction, once ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        event_time = dt.datetime(2026, 12, 4, 13, 30, tzinfo=UTC_TZ)
+        old = _FakeKalshiRead(strike=4.1, implied_direction="lower", implied_probability=0.355, open_interest=4331.7)
+        assert store.record_kalshi_read_if_changed(conn, "Unemployment Rate", event_time, old,
+                                                   now=dt.datetime(2026, 12, 1, 15, 50, tzinfo=UTC_TZ))
+        assert store.get_latest_kalshi_read(conn, "Unemployment Rate", event_time).p_in_line is None
+
+        new = _FakeKalshiRead(strike=4.1, implied_direction="lower", implied_probability=0.6, open_interest=500.0,
+                              p_higher=0.1, p_in_line=0.3, p_lower=0.6)
+        assert store.record_kalshi_read_if_changed(conn, "Unemployment Rate", event_time, new,
+                                                   now=dt.datetime(2026, 12, 2, 9, 0, tzinfo=UTC_TZ)) is True
+        latest = store.get_latest_kalshi_read(conn, "Unemployment Rate", event_time)
+        assert (latest.p_higher, latest.p_in_line, latest.p_lower) == (0.1, 0.3, 0.6)
+        assert latest.implied_probability == 0.6
+
+        # From then on the normal rule holds: same direction, no new row.
+        again = _FakeKalshiRead(strike=4.1, implied_direction="lower", implied_probability=0.62, open_interest=510.0,
+                                p_higher=0.1, p_in_line=0.28, p_lower=0.62)
+        assert store.record_kalshi_read_if_changed(conn, "Unemployment Rate", event_time, again,
+                                                   now=dt.datetime(2026, 12, 2, 10, 0, tzinfo=UTC_TZ)) is False
+        bulk = store.get_latest_kalshi_reads_bulk(conn, ["Unemployment Rate"])
+        assert list(bulk.values())[0].p_in_line == 0.3
+        conn.close()
+    print("PASS\n")
+
+
+def test_kalshi_split_columns_are_added_to_an_old_database():
+    print("=== backtest_store: an existing kalshi_reads table without the split columns gets them, old rows read as NULL ===")
+    import sqlite3
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "old.db"
+        raw = sqlite3.connect(path)
+        raw.execute("CREATE TABLE kalshi_reads (id INTEGER PRIMARY KEY AUTOINCREMENT, event_title TEXT NOT NULL, "
+                    "event_time_utc TEXT NOT NULL, strike REAL NOT NULL, implied_direction TEXT NOT NULL, "
+                    "implied_probability REAL NOT NULL, open_interest REAL NOT NULL, read_at_utc TEXT NOT NULL)")
+        raw.execute("INSERT INTO kalshi_reads (event_title, event_time_utc, strike, implied_direction, implied_probability, "
+                    "open_interest, read_at_utc) VALUES ('CPI m/m', '2026-12-10T13:30:00+00:00', 0.3, 'in_line', 0.5, 10, "
+                    "'2026-12-01T00:00:00+00:00')")
+        raw.commit()
+        raw.close()
+        conn = store.get_connection(path)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(kalshi_reads)")}
+        assert {"p_higher", "p_in_line", "p_lower"} <= columns
+        latest = store.get_latest_kalshi_read(conn, "CPI m/m", dt.datetime(2026, 12, 10, 13, 30, tzinfo=UTC_TZ))
+        assert latest.implied_probability == 0.5 and latest.p_in_line is None
         conn.close()
     print("PASS\n")
 
@@ -1294,6 +1349,8 @@ if __name__ == "__main__":
     test_record_kalshi_read_if_changed_writes_first_read()
     test_record_kalshi_read_if_changed_skips_identical_direction()
     test_record_kalshi_read_if_changed_writes_on_direction_flip()
+    test_record_kalshi_read_replaces_an_old_single_strike_row_on_the_same_direction()
+    test_kalshi_split_columns_are_added_to_an_old_database()
     test_get_latest_kalshi_read_scoped_to_occurrence_not_title()
     test_get_latest_kalshi_read_none_when_nothing_recorded()
     test_record_prediction_defaults_to_live_source()

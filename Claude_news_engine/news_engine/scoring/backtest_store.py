@@ -78,7 +78,10 @@ CREATE TABLE IF NOT EXISTS kalshi_reads (
     implied_direction TEXT NOT NULL,
     implied_probability REAL NOT NULL,
     open_interest REAL NOT NULL,
-    read_at_utc TEXT NOT NULL
+    read_at_utc TEXT NOT NULL,
+    p_higher REAL,
+    p_in_line REAL,
+    p_lower REAL
 );
 CREATE TABLE IF NOT EXISTS tier1_predictions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -324,6 +327,11 @@ class KalshiReadRecord:
     implied_probability: float
     open_interest: float
     read_at_utc: str
+    # The three-way split (2026-12-06). NULL on a row written by the old single-strike read, whose
+    # strike is the nearest strike and implied_probability that strike's yes price.
+    p_higher: Optional[float] = None
+    p_in_line: Optional[float] = None
+    p_lower: Optional[float] = None
 
 
 @dataclass
@@ -387,6 +395,15 @@ def _migrate_add_confidence_multipliers_column(conn: sqlite3.Connection) -> None
         conn.commit()
 
 
+def _migrate_add_kalshi_split_columns(conn: sqlite3.Connection) -> None:
+    """2026-12-06 three-way Kalshi read: nullable p_higher / p_in_line / p_lower on kalshi_reads (NULL = old read)."""
+    existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(kalshi_reads)").fetchall()}
+    for column in ("p_higher", "p_in_line", "p_lower"):
+        if column not in existing_columns:
+            conn.execute(f"ALTER TABLE kalshi_reads ADD COLUMN {column} REAL")
+    conn.commit()
+
+
 _schema_ready_paths: set[str] = set()
 
 
@@ -407,6 +424,7 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
         _migrate_add_source_columns(conn)
         _migrate_add_top_contributions_column(conn)
         _migrate_add_confidence_multipliers_column(conn)
+        _migrate_add_kalshi_split_columns(conn)
         return conn
     path_key = str(Path(path).resolve())
     if path_key not in _schema_ready_paths:
@@ -414,6 +432,7 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
         _migrate_add_source_columns(conn)
         _migrate_add_top_contributions_column(conn)
         _migrate_add_confidence_multipliers_column(conn)
+        _migrate_add_kalshi_split_columns(conn)
         _schema_ready_paths.add(path_key)
     return conn
 
@@ -785,6 +804,7 @@ def get_latest_kalshi_reads_bulk(
             strike=d["strike"], implied_direction=d["implied_direction"],
             implied_probability=d["implied_probability"], open_interest=d["open_interest"],
             read_at_utc=d["read_at_utc"],
+            p_higher=d.get("p_higher"), p_in_line=d.get("p_in_line"), p_lower=d.get("p_lower"),
         )
     return latest
 
@@ -1201,6 +1221,7 @@ def get_latest_kalshi_read(
         strike=d["strike"], implied_direction=d["implied_direction"],
         implied_probability=d["implied_probability"], open_interest=d["open_interest"],
         read_at_utc=d["read_at_utc"],
+        p_higher=d.get("p_higher"), p_in_line=d.get("p_in_line"), p_lower=d.get("p_lower"),
     )
 
 
@@ -1217,17 +1238,26 @@ def record_kalshi_read_if_changed(
     "current read is the truth until the market moves it" principle as
     record_print_prediction_if_changed(). Returns True if a row was
     written, False if skipped as unchanged.
+
+    One more case writes (2026-12-06): the latest row is an old
+    single-strike read (p_in_line NULL) and this read carries the
+    three-way split. Its strike and implied_probability mean something
+    else, so it must not stay the latest row behind an unchanged
+    direction and be shown with the new wording.
     """
     latest = get_latest_kalshi_read(conn, event_title, event_time_utc)
-    if latest is not None and latest.implied_direction == read.implied_direction:
+    new_split = getattr(read, "p_in_line", None) is not None
+    legacy_latest = latest is not None and latest.p_in_line is None
+    if latest is not None and latest.implied_direction == read.implied_direction and not (legacy_latest and new_split):
         return False
 
     read_at = now or dt.datetime.now(dt.timezone.utc)
     conn.execute(
-        "INSERT INTO kalshi_reads (event_title, event_time_utc, strike, implied_direction, implied_probability, open_interest, read_at_utc) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kalshi_reads (event_title, event_time_utc, strike, implied_direction, implied_probability, "
+        "open_interest, read_at_utc, p_higher, p_in_line, p_lower) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (event_title, event_time_utc.isoformat(), read.strike, read.implied_direction,
-         read.implied_probability, read.open_interest, read_at.isoformat()),
+         read.implied_probability, read.open_interest, read_at.isoformat(),
+         getattr(read, "p_higher", None), getattr(read, "p_in_line", None), getattr(read, "p_lower", None)),
     )
     conn.commit()
     return True

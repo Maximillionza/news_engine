@@ -39,10 +39,12 @@ _EPS = 1e-9
 @dataclass
 class KalshiRead:
     """
-    Fix 2026-12-06 (owner said yes): every Kalshi strike is "will the print be
-    ABOVE X" (verified on the live KXU3 ladder, strike_type 'greater'), so one
-    strike's "no" holds the in-line print AND the lower one. The read now
-    uses the whole liquid ladder to split the outcome three ways around the
+    Fix 2026-12-06 (owner said yes): a Kalshi strike is "will the print be
+    ABOVE X" (strike_type 'greater': KXU3, KXPAYROLLS, KXCPI, KXUSPPI, ...) or
+    "AT LEAST X" ('greater_or_equal': KXISMPMI, KXJOBLESSCLAIMS), live-verified
+    2026-12-06. Either way one strike's "no" holds the in-line print AND the
+    lower one. The read now uses the whole liquid ladder, every strike put in
+    the strict "above" form, to split the outcome three ways around the
     forecast (one published rounding step = `tick`):
       p_higher = P(print > forecast)                = S(forecast)
       p_lower  = P(print < forecast at its precision) = 1 - S(forecast - tick)
@@ -52,7 +54,7 @@ class KalshiRead:
     strike: float               # the forecast the read was taken against, in the market's unit
     implied_direction: str      # 'higher' | 'lower' | 'in_line'
     implied_probability: float  # 0.0-1.0, the probability of implied_direction's own outcome
-    open_interest: float        # open interest of the liquid strike nearest the forecast
+    open_interest: float        # open interest of the liquid strike nearest the forecast (strict form)
     p_higher: Optional[float] = None
     p_in_line: Optional[float] = None
     p_lower: Optional[float] = None
@@ -154,17 +156,37 @@ def _resolve_event_ticker_by_date(series_ticker: str, event_date: dt.date) -> Op
     return None
 
 
-def _survival_points(markets: list[dict]) -> list[tuple[float, float, float]]:
+def _strict_strike(market: dict, tick: float) -> Optional[float]:
     """
-    (strike, P(above), open_interest) for the liquid strikes, ascending, with P(above) forced
-    non-increasing (a crossed quote is noise; the lower neighbour's value wins), same as
-    webapp/tier1_market.survival_points.
+    The market's strike in "print above X" form. Prints move in `tick` steps, so "at least S"
+    (greater_or_equal) is "above S - tick". Any other or missing strike_type is None: the read
+    cannot know which side of the strike its yes price covers, so it refuses rather than guesses.
+    """
+    kind = market.get("strike_type")
+    strike = float(market["floor_strike"])
+    if kind == "greater":
+        return strike
+    if kind == "greater_or_equal":
+        return strike - tick
+    return None
+
+
+def _survival_points(markets: list[dict], tick: float) -> Optional[list[tuple[float, float, float]]]:
+    """
+    (strict strike, P(above), open_interest) for the liquid strikes, ascending, with P(above)
+    forced non-increasing (a crossed quote is noise; the lower neighbour's value wins), same as
+    webapp/tier1_market.survival_points. None when any listed market has an unknown strike_type.
     """
     liquid = []
     for m in markets:
+        strike = _strict_strike(m, tick)
+        if strike is None:
+            print(f"[kalshi_feed] WARNING: strike_type {m.get('strike_type')!r} is not 'greater' or "
+                  f"'greater_or_equal'; refusing the read")
+            return None
         bid, ask, oi = float(m["yes_bid_dollars"]), float(m["yes_ask_dollars"]), float(m["open_interest_fp"])
         if oi >= MIN_KALSHI_OPEN_INTEREST and ask > 0 and ask - bid <= MAX_SPREAD + _EPS:
-            liquid.append((float(m["floor_strike"]), (bid + ask) / 2.0, oi))
+            liquid.append((strike, (bid + ask) / 2.0, oi))
     liquid.sort()
     points: list[tuple[float, float, float]] = []
     for strike, prob, oi in liquid:
@@ -226,7 +248,9 @@ def _read_market_for_event_ticker(event_ticker: str, target_strike: float, tick:
         )
         return None
 
-    points = _survival_points(markets)
+    points = _survival_points(markets, tick)
+    if points is None:
+        return None
     above_forecast = _survival_at(points, target_strike)
     at_or_above_forecast = _survival_at(points, target_strike - tick)
     if above_forecast is None or at_or_above_forecast is None:
