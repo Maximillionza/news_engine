@@ -5,7 +5,32 @@ import {
   buildArticlePredictionViewModel, buildTier1PredictionViewModel,
   buildTier1SentimentConflictViewModel, buildTier1ConfidenceDowngradeViewModel, buildEssenceArticleViewModel,
   buildOtherEventsViewModel, buildOtherTrackedEventsViewModel, buildCardViewModel, buildBreakdownPanelViewModel,
+  buildKalshiReadViewModel,
 } from "./card-view-model.js";
+
+test("buildKalshiReadViewModel: a side read says 'likely' with that side's own probability", () => {
+  const vm = buildKalshiReadViewModel({ implied_direction: "higher", implied_probability: 0.674, open_interest: 300.4 });
+  assert.deepEqual(vm, { lead: "likely", label: "HIGHER than forecast", detail: "67% implied", openInterest: 300 });
+  const low = buildKalshiReadViewModel({ implied_direction: "lower", implied_probability: 0.69, open_interest: 50 });
+  assert.equal(low.label, "LOWER than forecast");
+  assert.equal(low.detail, "69% implied");
+});
+
+test("buildKalshiReadViewModel: an in_line read is 'no clear side', never 'likely in line' at a small number", () => {
+  // Unemployment Rate 2026-12-04 from the ladder: 36% lower, 30.5% exactly 4.1%, 33.5% higher.
+  const vm = buildKalshiReadViewModel({ implied_direction: "in_line", implied_probability: 0.305, open_interest: 500 });
+  assert.equal(vm.lead, "");
+  assert.equal(vm.label, "no clear side vs forecast");
+  assert.equal(vm.detail, "31% exactly in line");
+  assert.equal(buildKalshiReadViewModel(null), null);
+});
+
+test("buildBreakdownPanelViewModel words the Kalshi row the same way as the card", () => {
+  const side = buildBreakdownPanelViewModel({ kalshi_read: { implied_direction: "lower", implied_probability: 0.69, open_interest: 50 } });
+  assert.equal(side.rows[0].text, "Kalshi market: likely LOWER than forecast (69% implied)");
+  const none = buildBreakdownPanelViewModel({ kalshi_read: { implied_direction: "in_line", implied_probability: 0.305, open_interest: 50 } });
+  assert.equal(none.rows[0].text, "Kalshi market: no clear side vs forecast (31% exactly in line)");
+});
 
 test("buildArticlePredictionViewModel returns null when no prediction exists (never fabricated)", () => {
   assert.equal(buildArticlePredictionViewModel(null, null), null);

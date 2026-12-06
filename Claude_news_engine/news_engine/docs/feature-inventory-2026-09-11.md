@@ -226,6 +226,13 @@ anything live, and Layer2's per-instrument DIRECTIONAL nuance —
 | FRED lookup window stops at FRED's own today (America/Chicago), so a row from the last 3 days no longer gets HTTP 400 | **Live 2026-11-06** | `data_layer/fred_history.py` (`FredClient`). Live-copy dry run would fill 1 row: ADP 2026-11-04 = 86K |
 | Stats shows market-implied Tier 1 calls: direction word, implied number in the event's unit and verdict in the Tier 1 cell (`hotter · 75K · Right`, `in line · 3.2% · No call`), the implied number as the Tier 1 chart point, and matching hover and click-through text. Display only: counts, baseline, `mean_miss`, Combined, formula and judgment rows unchanged. A row with no stored median (FedWatch) shows direction and verdict with no chart point | **Live 2026-11-06** | `webapp/stats_service.py`, `webapp/tier1_market.py`, `webapp/app.py`, `webapp/static/js/stats/rows.js`, `info.js`, `chart.js` |
 
+
+### 2i. Kalshi three-way read (owner said yes 2026-12-04, runbook `docs/kalshi-label-deploy.md`)
+
+| Feature | Status | Where |
+|---|---|---|
+| The engine's Kalshi signal reads the whole liquid ladder, not one strike: every Kalshi strike is "above X" (live-verified, strike_type `greater`), so a "no" at the forecast strike holds the in-line print as well as the lower one. P(higher) = P(above forecast), P(lower) = 1 - P(above forecast - one published step), the rest is in line; 'higher' or 'lower' only above 0.55, else in line (no contribution). Linear between liquid strikes, the same liquidity rule and non-increasing curve as the market-implied Tier 1; no read when the liquid strikes do not span the in-line band. Fed funds uses a 25 bp band. Example that triggered it: Unemployment Rate 2026-12-04, old read 'lower 35.5%', ladder 36% lower / 30.5% in line / 33.5% higher = no lean | **Built 2026-12-06, awaiting deploy** | `data_layer/kalshi_feed.py` (`_read_market_for_event_ticker`, `KalshiRead.p_higher/p_in_line/p_lower`), `scoring/backtest_accumulator.py` (`_read_kalshi_signal`, `FED_RATE_STEP`). `kalshi_reads` schema unchanged: `strike` now stores the forecast, `implied_probability` the chosen outcome's probability |
+
 ---
 
 ## 3. Real accuracy, as of this review (not claimed, pulled live from `scoring/backtest_log.db`)

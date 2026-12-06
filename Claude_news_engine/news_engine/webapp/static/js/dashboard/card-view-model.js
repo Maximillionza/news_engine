@@ -93,15 +93,19 @@ export function buildPrintPredictionViewModel(printPred) {
   return { label, confPct };
 }
 
+// Since the 2026-12-06 three-way read, implied_probability is the chosen outcome's own probability:
+// P(above forecast) for higher, P(below) for lower, P(exactly the forecast) for in_line. An in_line read
+// means neither side passed 55%, not that in line is likely, so it is worded as "no clear side".
+export function kalshiReadWording(kalshi) {
+  const pct = Math.round(kalshi.implied_probability * 100);
+  if (kalshi.implied_direction === "higher") return { lead: "likely", label: "HIGHER than forecast", detail: `${pct}% implied` };
+  if (kalshi.implied_direction === "lower") return { lead: "likely", label: "LOWER than forecast", detail: `${pct}% implied` };
+  return { lead: "", label: "no clear side vs forecast", detail: `${pct}% exactly in line` };
+}
+
 export function buildKalshiReadViewModel(kalshi) {
   if (!kalshi) return null;
-  const label = kalshi.implied_direction === "higher" ? "HIGHER than forecast"
-    : kalshi.implied_direction === "lower" ? "LOWER than forecast" : "IN LINE with forecast";
-  return {
-    label,
-    pct: Math.round(kalshi.implied_probability * 100),
-    openInterest: Math.round(kalshi.open_interest),
-  };
+  return { ...kalshiReadWording(kalshi), openInterest: Math.round(kalshi.open_interest) };
 }
 
 export function buildTrendSignalViewModel(trend) {
@@ -131,7 +135,8 @@ export function buildBreakdownPanelViewModel(prediction) {
     rows.push({ icon: "📈", text: `Trend streak: ${prediction.trend_signal.direction} (strength ${prediction.trend_signal.strength.toFixed(2)})${leanLabel}` });
   }
   if (prediction.kalshi_read) {
-    rows.push({ icon: "💰", text: `Kalshi market: ${prediction.kalshi_read.implied_direction} (${Math.round(prediction.kalshi_read.implied_probability * 100)}% implied)` });
+    const k = kalshiReadWording(prediction.kalshi_read);
+    rows.push({ icon: "💰", text: `Kalshi market: ${k.lead ? `${k.lead} ` : ""}${k.label} (${k.detail})` });
   }
   return { rows, isEmpty: rows.length === 0 };
 }

@@ -104,7 +104,7 @@ export function printPredictionTemplate(vm) {
 export function kalshiReadTemplate(vm) {
   if (!vm) return html``;
   return html`<div class="kalshi-read">
-    💰 Kalshi market: likely <b>${vm.label}</b> <span class="meta-text">(${vm.pct}% implied, ${vm.openInterest} open interest)</span>
+    💰 Kalshi market: ${vm.lead} <b>${vm.label}</b> <span class="meta-text">(${vm.detail}, ${vm.openInterest} open interest)</span>
   </div>`;
 }
 

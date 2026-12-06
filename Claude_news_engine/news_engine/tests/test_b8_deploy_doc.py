@@ -11,7 +11,7 @@ EXPECTED = {
     "webapp/scheduler.py:205-209": "get_actual_from_fred(",
     "config/settings.py:153": "FRED_SERIES_ID_BY_EVENT_TITLE",
     # Section 1: the trend-window readers the seed and fills change.
-    "scoring/backtest_accumulator.py:332": "get_event_history(conn, event_title)",
+    "scoring/backtest_accumulator.py:333": "get_event_history(conn, event_title)",
     "webapp/app.py:146": "get_event_history(conn, title)",
     "scoring/probability_engine.py:512": "get_event_history(conn, precursor_title, limit=6)",
 }
