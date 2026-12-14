@@ -48,3 +48,11 @@ def _no_real_network(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr("webapp.release_poller.POLLER_ENABLED", False)
     monkeypatch.setattr("data_layer.official_actuals.keys.load_keys",
                         lambda env_file=None: Keys(bls="", bea="", census="", eia="", fred=""))
+    # 2026-12-15: module-level calendar state must not leak between tests (the
+    # accumulator's cached FF calendar, the scheduler's pending cooldown retry).
+    monkeypatch.setattr("scoring.backtest_accumulator._calendar_cache", None)
+    monkeypatch.setattr("webapp.scheduler._cooldown_retry_seconds", None)
+    # 2026-12-15: Alpha Vantage's class-level response cache and daily call
+    # counter are process-wide; every test starts with neither.
+    from data_layer.news_feed import AlphaVantageNewsSource
+    AlphaVantageNewsSource.reset_shared_state()

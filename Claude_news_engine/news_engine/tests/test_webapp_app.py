@@ -311,7 +311,7 @@ def test_predictions_includes_article_count_from_accumulator_db():
             bconn = backtest_store.get_connection(backtest_db_path)
             backtest_store.record_prediction(
                 bconn, "Non-Farm Employment Change", "XAUUSD", event_time,
-                0.66, "bullish", 0.4, 12, False,
+                0.66, "bullish", 0.4, 12, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             bconn.close()
 
@@ -361,19 +361,19 @@ def test_predictions_route_flags_co_released_conflict_and_leaves_singleton_event
             # Real recorded values from this exact live occurrence.
             backtest_store.record_prediction(
                 bconn, "Non-Farm Employment Change", "US30", event_time,
-                0.4697793269246527, "bullish", 0.5314798614615047, 136, False,
+                0.4697793269246527, "bullish", 0.5314798614615047, 136, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             backtest_store.record_prediction(
                 bconn, "Average Hourly Earnings m/m", "US30", event_time,
-                0.46705663115758544, "bullish", 0.536405991676083, 136, False,
+                0.46705663115758544, "bullish", 0.536405991676083, 136, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             backtest_store.record_prediction(
                 bconn, "Unemployment Rate", "US30", event_time,
-                0.4495123783660442, "bearish", 0.3705108141070306, 90, False,
+                0.4495123783660442, "bearish", 0.3705108141070306, 90, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             backtest_store.record_prediction(
                 bconn, "PPI m/m", "US30", solo_event_time,
-                0.65, "bullish", 0.40, 50, False,
+                0.65, "bullish", 0.40, 50, False, scored_at_utc=solo_event_time - dt.timedelta(hours=1),
             )
             # "Wholesale Inventories m/m" gets NO accumulator prediction at all --
             # only a Kalshi read, so it still has "something to say" (and thus
@@ -382,7 +382,7 @@ def test_predictions_route_flags_co_released_conflict_and_leaves_singleton_event
             bconn.execute(
                 "INSERT INTO kalshi_reads (event_title, event_time_utc, strike, implied_direction, implied_probability, open_interest, read_at_utc) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ("Wholesale Inventories m/m", event_time.isoformat(), 0.0, "bullish", 0.55, 100, dt.datetime.now(dt.timezone.utc).isoformat()),
+                ("Wholesale Inventories m/m", event_time.isoformat(), 0.0, "bullish", 0.55, 100, (event_time - dt.timedelta(hours=1)).isoformat()),  # pre-release (2026-12-15 hindsight guard)
             )
             bconn.commit()
             bconn.close()
@@ -447,13 +447,13 @@ def test_predictions_route_excludes_stale_prior_occurrence_prediction_from_recon
             # fresh, unanimous "Average Hourly Earnings m/m" bullish call.
             backtest_store.record_prediction(
                 bconn, "Non-Farm Employment Change", "US30", prior_event_time,
-                0.40, "bearish", 0.55, 80, False,
+                0.40, "bearish", 0.55, 80, False, scored_at_utc=prior_event_time - dt.timedelta(hours=1),
             )
             # The genuinely fresh co-released sibling, correctly scoped to
             # THIS occurrence's event_time_utc.
             backtest_store.record_prediction(
                 bconn, "Average Hourly Earnings m/m", "US30", event_time,
-                0.62, "bullish", 0.50, 40, False,
+                0.62, "bullish", 0.50, 40, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             bconn.close()
 
@@ -466,18 +466,17 @@ def test_predictions_route_excludes_stale_prior_occurrence_prediction_from_recon
             # co-released predictions for this event_time_utc, so
             # reconcile_group() never runs — no false conflict, no false
             # agreement. Each title keeps its own, untouched call.
-            assert by_title["Non-Farm Employment Change"]["article_prediction_conflict"] is None
+            assert "Non-Farm Employment Change" not in by_title or \
+                by_title["Non-Farm Employment Change"]["article_prediction_conflict"] is None
             assert by_title["Average Hourly Earnings m/m"]["article_prediction_conflict"] is None
             assert by_title["Average Hourly Earnings m/m"]["article_prediction"] == {
                 "direction": "bullish", "probability": 0.62, "article_count": 40, "top_contributions": [],
             }, "the fresh sibling's own card must be untouched by reconciliation"
-            # The stale row's own values still surface on its OWN card
-            # (unaffected by this fix — get_latest_two_predictions still
-            # feeds article_prediction directly outside of reconciliation),
-            # it's only the reconciliation *group* that must exclude it.
-            assert by_title["Non-Farm Employment Change"]["article_prediction"] == {
-                "direction": "bearish", "probability": 0.40, "article_count": 80, "top_contributions": [],
-            }
+            # 2026-12-15 hindsight guard: the stale prior-occurrence row no
+            # longer surfaces on its OWN card either — the card read is keyed
+            # by occurrence, so this occurrence has no article call, and with
+            # no other layer to show it has no card at all.
+            assert "Non-Farm Employment Change" not in by_title
     print("PASS\n")
 
 
@@ -511,11 +510,11 @@ def test_predictions_route_reconciles_unanimous_co_released_calls_to_highest_con
             )
             backtest_store.record_prediction(
                 bconn, "Non-Farm Employment Change", "US30", event_time,
-                0.70, "bullish", 0.80, 120, False,
+                0.70, "bullish", 0.80, 120, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             backtest_store.record_prediction(
                 bconn, "Average Hourly Earnings m/m", "US30", event_time,
-                0.58, "bullish", 0.45, 50, False,
+                0.58, "bullish", 0.45, 50, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             bconn.close()
 
@@ -683,7 +682,7 @@ def test_predictions_shows_article_prediction_even_when_essence_score_missing():
             bconn = backtest_store.get_connection(backtest_db_path)
             backtest_store.record_prediction(
                 bconn, "Non-Farm Employment Change", "XAUUSD", event_time,
-                0.66, "bullish", 0.4, 12, False,
+                0.66, "bullish", 0.4, 12, False, scored_at_utc=event_time - dt.timedelta(hours=1),
             )
             bconn.close()
 
@@ -888,6 +887,7 @@ def test_predictions_includes_print_prediction_when_accumulator_scored_it():
             backtest_store.record_print_prediction_if_changed(
                 bconn, events[0].title, events[0].event_time_utc,
                 PrintCall(direction="higher", confidence=0.62, article_count=4),
+                now=events[0].event_time_utc - dt.timedelta(hours=1),  # pre-release (2026-12-15 hindsight guard)
             )
             bconn.close()
 
@@ -963,7 +963,8 @@ def test_predictions_includes_trend_signal_and_kalshi_read_when_present():
             bconn = backtest_store.get_connection(backtest_db_path)
             read = _FakeKalshiRead(strike=0.3, implied_direction="higher", implied_probability=0.62, open_interest=100.0)
             backtest_store.record_kalshi_read_if_changed(
-                bconn, events[0].title, events[0].event_time_utc, read, now=events[0].event_time_utc,
+                bconn, events[0].title, events[0].event_time_utc, read,
+                now=events[0].event_time_utc - dt.timedelta(minutes=2),  # strictly pre-release (2026-12-15 hindsight guard)
             )
             bconn.close()
 
@@ -990,7 +991,7 @@ def test_predictions_includes_trend_signal_and_kalshi_read_when_present():
             backtest_store.record_kalshi_read_if_changed(
                 bconn, events[0].title, events[0].event_time_utc,
                 _FakeSplitRead(strike=0.3, implied_direction="higher", implied_probability=0.62, open_interest=100.0),
-                now=events[0].event_time_utc + dt.timedelta(minutes=1),
+                now=events[0].event_time_utc - dt.timedelta(minutes=1),
             )
             bconn.close()
             event = client.get("/api/predictions").get_json()["predictions"][0]["events"][0]
@@ -1864,7 +1865,7 @@ def test_predictions_route_includes_tier1_prediction_for_logged_occurrence():
 
             bconn = backtest_store.get_connection(backtest_db_path)
             backtest_store.record_prediction(
-                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.55, "bullish", 0.4, 60, False,
+                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.55, "bullish", 0.4, 60, False, scored_at_utc=ppi_time - dt.timedelta(hours=1),
             )
             backtest_store.record_tier1_prediction(
                 bconn, "PPI m/m", "XAUUSD", ppi_time,
@@ -1873,7 +1874,7 @@ def test_predictions_route_includes_tier1_prediction_for_logged_occurrence():
                 predicted_direction="bullish", logged_at_utc=ppi_time - dt.timedelta(days=1),
             )
             backtest_store.record_prediction(
-                bconn, "PPI m/m", "US30", ppi_time, 0.55, "bearish", 0.4, 60, False,
+                bconn, "PPI m/m", "US30", ppi_time, 0.55, "bearish", 0.4, 60, False, scored_at_utc=ppi_time - dt.timedelta(hours=1),
             )
             backtest_store.record_tier1_prediction(
                 bconn, "PPI m/m", "US30", ppi_time,
@@ -1882,7 +1883,7 @@ def test_predictions_route_includes_tier1_prediction_for_logged_occurrence():
                 predicted_direction="bearish", logged_at_utc=ppi_time - dt.timedelta(days=1),
             )
             backtest_store.record_prediction(
-                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.51, "neutral", 0.05, 70, False,
+                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.51, "neutral", 0.05, 70, False, scored_at_utc=cpi_time - dt.timedelta(hours=1),
             )
             # No tier1_predictions row logged for CPI -- must read back as null.
             bconn.close()
@@ -1927,7 +1928,7 @@ def test_predictions_flags_tier1_sentiment_conflict_when_directions_disagree():
             # Reproduces the real Sep 10 2026 PPI case: sentiment called
             # bearish, Tier 1 logged bullish/Certain — opposing real calls.
             backtest_store.record_prediction(
-                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.44, "bearish", 0.33, 142, False,
+                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.44, "bearish", 0.33, 142, False, scored_at_utc=ppi_time - dt.timedelta(hours=1),
             )
             backtest_store.record_tier1_prediction(
                 bconn, "PPI m/m", "XAUUSD", ppi_time,
@@ -1965,7 +1966,7 @@ def test_predictions_no_tier1_sentiment_conflict_when_directions_agree():
 
             bconn = backtest_store.get_connection(backtest_db_path)
             backtest_store.record_prediction(
-                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.60, "bearish", 0.5, 100, False,
+                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.60, "bearish", 0.5, 100, False, scored_at_utc=ppi_time - dt.timedelta(hours=1),
             )
             backtest_store.record_tier1_prediction(
                 bconn, "PPI m/m", "XAUUSD", ppi_time,
@@ -2000,7 +2001,7 @@ def test_predictions_no_tier1_sentiment_conflict_when_tier1_made_no_call():
             bconn = backtest_store.get_connection(backtest_db_path)
             # Real sentiment call exists and is directional...
             backtest_store.record_prediction(
-                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.55, "bearish", 0.3, 93, False,
+                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.55, "bearish", 0.3, 93, False, scored_at_utc=cpi_time - dt.timedelta(hours=1),
             )
             # ...but Tier 1's own logged call is an honest no-call, same
             # shape as the real Sep 2026 CPI case (Guessing/neutral).
@@ -2036,7 +2037,7 @@ def test_predictions_no_tier1_confidence_downgrade_without_a_trigger():
 
             bconn = backtest_store.get_connection(backtest_db_path)
             backtest_store.record_prediction(
-                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.60, "bearish", 0.5, 100, False,
+                bconn, "PPI m/m", "XAUUSD", ppi_time, 0.60, "bearish", 0.5, 100, False, scored_at_utc=ppi_time - dt.timedelta(hours=1),
             )
             backtest_store.record_tier1_prediction(
                 bconn, "PPI m/m", "XAUUSD", ppi_time,
@@ -2226,7 +2227,7 @@ def test_no_relevance_magnitude_downgrade_for_relevant_medium_pair():
 
             bconn = backtest_store.get_connection(backtest_db_path)
             backtest_store.record_prediction(
-                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.60, "bearish", 0.5, 100, False,
+                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.60, "bearish", 0.5, 100, False, scored_at_utc=cpi_time - dt.timedelta(hours=1),
             )
             backtest_store.record_tier1_prediction(
                 bconn, "CPI m/m", "XAUUSD", cpi_time,
@@ -2261,7 +2262,7 @@ def test_relevance_magnitude_note_present_but_no_downgrade_for_settled_event():
 
             bconn = backtest_store.get_connection(backtest_db_path)
             backtest_store.record_prediction(
-                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.60, "bearish", 0.5, 100, False,
+                bconn, "CPI m/m", "XAUUSD", cpi_time, 0.60, "bearish", 0.5, 100, False, scored_at_utc=cpi_time - dt.timedelta(hours=1),
             )
             backtest_store.record_tier1_prediction(
                 bconn, "CPI m/m", "XAUUSD", cpi_time,
@@ -2310,9 +2311,10 @@ def test_article_history_route_with_event_time_is_pre_release_and_one_occurrence
             assert [p["direction"] for p in scoped] == ["bullish"]
             assert scoped[0]["probability"] == 0.79
 
-            # The Dashboard flip card sends no event time and keeps the whole title progression.
+            # The Dashboard flip card sends no event time and keeps the whole title
+            # progression, minus the post-release row (2026-12-15 hindsight guard).
             unscoped = client.get(f"/api/predictions/XAUUSD/article_history?{urlencode({'event_title': title})}").get_json()["progression"]
-            assert len(unscoped) == 3
+            assert [p["probability"] for p in unscoped] == [0.79, 0.55]
     print("PASS\n")
 
 
@@ -2440,6 +2442,7 @@ def _tier1_predictions_for_one_ppi(tmp: str, tier1_kwargs: dict, late_check_kwar
         bconn = backtest_store.get_connection(backtest_db_path)
         backtest_store.record_prediction(
             bconn, "PPI m/m", "XAUUSD", ppi_time, 0.44, sentiment_direction, 0.33, 142, False,
+            scored_at_utc=ppi_time - dt.timedelta(hours=1),  # pre-release (2026-12-15 hindsight guard)
         )
         backtest_store.record_tier1_prediction(bconn, "PPI m/m", "XAUUSD", ppi_time, **tier1_kwargs)
         if late_check_kwargs is not None:
@@ -2501,4 +2504,107 @@ def test_predictions_shows_a_changed_late_check_for_the_call_of_record():
         assert late["outcome"] == "changed" and late["new_direction"] == "bearish"
         # The call of record itself is untouched.
         assert ev["tier1_prediction"]["predicted_direction"] == "bullish"
+    print("PASS\n")
+
+
+# --- Hindsight guard (2026-12-15): the Dashboard card, the Calendar date panel and
+# the flip card show the last row scored strictly before that occurrence's release,
+# or nothing -- never last month's row and never a post-release row. ---
+
+_HG_NOV = dt.datetime(2026, 11, 13, 13, 30, tzinfo=UTC_TZ)
+_HG_DEC = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+
+
+def _seed_ppi_rows(backtest_db_path):
+    bconn = backtest_store.get_connection(backtest_db_path)
+    # Core PPI m/m: only last month's rows; its newest is post-release (row 1052's shape).
+    backtest_store.record_prediction(bconn, "Core PPI m/m", "XAUUSD", _HG_NOV, 0.50, "neutral", 0.1, 3, False,
+                                     scored_at_utc=_HG_NOV - dt.timedelta(hours=3))
+    backtest_store.record_prediction(bconn, "Core PPI m/m", "XAUUSD", _HG_NOV, 0.60, "bullish", 0.2, 0, False,
+                                     scored_at_utc=_HG_NOV + dt.timedelta(minutes=21))
+    # PPI m/m November: neutral going in, bullish 21 minutes after the print.
+    backtest_store.record_prediction(bconn, "PPI m/m", "XAUUSD", _HG_NOV, 0.55, "bullish", 0.2, 4, False,
+                                     scored_at_utc=_HG_NOV - dt.timedelta(days=1))
+    backtest_store.record_prediction(bconn, "PPI m/m", "XAUUSD", _HG_NOV, 0.50, "neutral", 0.1, 3, False,
+                                     scored_at_utc=_HG_NOV - dt.timedelta(minutes=40))
+    backtest_store.record_prediction(bconn, "PPI m/m", "XAUUSD", _HG_NOV, 0.60, "bullish", 0.2, 0, False,
+                                     scored_at_utc=_HG_NOV + dt.timedelta(minutes=21))
+    # A December print call, so the Core PPI card exists and its article line can be checked.
+    from scoring.print_direction import PrintCall
+    backtest_store.record_print_prediction_if_changed(bconn, "Core PPI m/m", _HG_DEC, PrintCall("higher", 0.6, 2),
+                                                      now=_HG_DEC - dt.timedelta(days=1))
+    bconn.close()
+
+
+def test_predictions_card_never_shows_prior_occurrence_or_post_release_row():
+    print("=== app: hindsight -- /api/predictions shows no call for an occurrence with no rows of its own, and the pre-release call for a resolved one ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        backtest_db_path = Path(tmp) / "backtest_log.db"
+        with patch.object(store, "DB_PATH", db_path), \
+             patch.object(backtest_store, "DB_PATH", backtest_db_path):
+            _seed_calendar(db_path, [
+                EconomicEvent(title="Core PPI m/m", country="USD", impact="High",
+                              event_time_utc=_HG_DEC, forecast="0.2%", previous="0.1%", actual=None),
+                EconomicEvent(title="PPI m/m", country="USD", impact="High",
+                              event_time_utc=_HG_NOV, forecast="0.2%", previous="0.1%", actual="0.4%"),
+            ])
+            conn = store.get_connection(db_path)
+            store.add_tracked_symbol(conn, "XAUUSD")
+            conn.close()
+            _seed_ppi_rows(backtest_db_path)
+
+            client = webapp_app.app.test_client()
+            events = client.get("/api/predictions").get_json()["predictions"][0]["events"]
+            by_title = {e["event_title"]: e for e in events}
+
+            core = by_title["Core PPI m/m"]
+            assert core["article_prediction"] is None, "last month's row must not stand in for this month's call"
+            assert core["previous_article_prediction"] is None
+            ppi = by_title["PPI m/m"]
+            assert ppi["article_prediction"]["direction"] == "neutral", "the call held going in, not the +21 min row"
+            assert ppi["previous_article_prediction"]["direction"] == "bullish"
+            assert ppi["previous_article_prediction"]["probability"] == 0.55
+    print("PASS\n")
+
+
+def test_calendar_date_article_line_is_the_pre_release_row_of_that_occurrence():
+    print("=== app: hindsight -- /api/calendar/date article line is that occurrence's pre-release row, null when none ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        backtest_db_path = Path(tmp) / "backtest_log.db"
+        with patch.object(store, "DB_PATH", db_path), \
+             patch.object(backtest_store, "DB_PATH", backtest_db_path):
+            _seed_calendar(db_path, [
+                EconomicEvent(title="Core PPI m/m", country="USD", impact="High",
+                              event_time_utc=_HG_DEC, forecast="0.2%", previous="0.1%", actual=None),
+                EconomicEvent(title="PPI m/m", country="USD", impact="High",
+                              event_time_utc=_HG_NOV, forecast="0.2%", previous="0.1%", actual="0.4%"),
+            ])
+            conn = store.get_connection(db_path)
+            store.add_tracked_symbol(conn, "XAUUSD")
+            conn.close()
+            _seed_ppi_rows(backtest_db_path)
+
+            client = webapp_app.app.test_client()
+            december = client.get("/api/calendar/date/2026-12-15").get_json()["events"]
+            assert december[0]["title"] == "Core PPI m/m"
+            assert december[0]["calls"]["XAUUSD"]["article_prediction"] is None, "last month's row must not show here"
+            assert december[0]["calls"]["XAUUSD"]["print_prediction"]["direction"] == "higher"
+            november = client.get("/api/calendar/date/2026-11-13").get_json()["events"]
+            assert november[0]["calls"]["XAUUSD"]["article_prediction"] == {
+                "direction": "neutral", "probability": 0.50, "article_count": 3,
+            }
+    print("PASS\n")
+
+
+def test_article_history_flip_card_excludes_post_release_rows():
+    print("=== app: hindsight -- the Dashboard flip card (no event_time_utc) drops post-release rows ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        backtest_db_path = Path(tmp) / "backtest_log.db"
+        with patch.object(backtest_store, "DB_PATH", backtest_db_path):
+            _seed_ppi_rows(backtest_db_path)
+            client = webapp_app.app.test_client()
+            progression = client.get("/api/predictions/XAUUSD/article_history?event_title=PPI%20m%2Fm").get_json()["progression"]
+            assert [(p["direction"], p["probability"]) for p in progression] == [("neutral", 0.50), ("bullish", 0.55)]
     print("PASS\n")

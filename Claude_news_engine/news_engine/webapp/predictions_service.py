@@ -28,7 +28,7 @@ from webapp.store import (
 from webapp.trend import compute_trend_signal, MIN_CONFIRMED_ROWS_FOR_A_TREND
 from webapp.symbols import classify_symbol, usd_sign
 from scoring.backtest_store import (
-    get_latest_two_predictions_bulk, get_latest_print_predictions_bulk,
+    get_pre_release_latest_two_predictions_bulk, get_latest_print_predictions_bulk,
     get_latest_kalshi_reads_bulk, get_latest_tier1_predictions_bulk, get_latest_tier1_late_checks_bulk,
     get_last_check_utc, Prediction,
 )
@@ -284,7 +284,7 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
     event_titles = list({event["title"] for event in events})
     latest_two_by_symbol_title = get_latest_two_bulk(conn, symbols, event_titles)
     event_history_by_title = get_event_history_bulk(conn, event_titles)
-    accumulator_latest_two_by_title_symbol = get_latest_two_predictions_bulk(backtest_conn, event_titles, symbols)
+    accumulator_latest_two_by_occurrence = get_pre_release_latest_two_predictions_bulk(backtest_conn, event_titles, symbols)
     print_predictions_by_occurrence = get_latest_print_predictions_bulk(backtest_conn, event_titles)
     kalshi_reads_by_occurrence = get_latest_kalshi_reads_bulk(backtest_conn, event_titles)
     # Fail open (same reasoning as the per-occurrence try/except this
@@ -348,11 +348,18 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
             # essence-only score's every-cycle rows, any two consecutive
             # article predictions represent a genuine shift, not noise.
             # That's exactly what the frontend's diff strip needs.
-            accumulator_runs = accumulator_latest_two_by_title_symbol.get((event["title"], ticker), [])
+            #
+            # Hindsight guard (2026-12-15): keyed by THIS occurrence and only
+            # rows scored strictly before its release. The old (title, symbol)
+            # lookup showed last month's row on a new occurrence (Core PPI m/m
+            # 2026-12-15 carried the 2026-11-13 call) and post-release rows on
+            # resolved cards. No row -> no call; never a fallback.
+            accumulator_runs = accumulator_latest_two_by_occurrence.get((event["title"], ticker, event_time_key), [])
             accumulator_prediction = accumulator_runs[0] if accumulator_runs else None
             accumulator_predictions_by_time_and_title.setdefault(event["event_time_utc"], {})
-            # Finding 1 (final whole-branch review, 2026-09-06): the row
-            # get_latest_two_predictions() returns is scoped only to
+            # Finding 1 (final whole-branch review, 2026-09-06), kept as a
+            # defence since the 2026-12-15 occurrence-keyed read above makes it
+            # always hold: the row get_latest_two_predictions() returned was scoped only to
             # (event_title, instrument) — NOT to this occurrence's own
             # event_time_utc. scoring/backtest_accumulator.py only writes a
             # fresh predictions row on a "material change," so the newest

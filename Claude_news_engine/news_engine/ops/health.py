@@ -42,6 +42,7 @@ from data_layer.official_actuals import coverage
 from data_layer.official_actuals.coverage import GateResult
 from data_layer.official_actuals.registry import OFFICIAL_SPECS
 from data_layer.rss_sources import FREE_PREVIEW_FEEDS
+from data_layer.tier1_calendar import unconfirmed_releases
 from data_layer.tier1_events import (
     TIER1_FORMULA, TIER1_FORMULA_SOURCE, TIER1_JUDGMENT, TIER1_MARKET_IMPLIED_SOURCE, late_check_reason,
     tier1_titles,
@@ -133,6 +134,15 @@ SLA_SWITCHED_OFF_REASON = "not covered (switched off)"
 _SWITCHED_OFF_GATE_STATUSES = frozenset({"suspect", "unverified", "unavailable"})
 # FIX: the research task runs daily; `plan` stamps a heartbeat each run, so 30 h of silence is a dead task.
 TIER1_RESEARCH_SILENT_AFTER = dt.timedelta(hours=30)
+# 2026-12-15: `plan` stamps at the start of a run, `done` at its end. A plan this much newer than the last done, and
+# itself this old, is a run that planned and then died or hung on a prompt. Runs take under an hour.
+TIER1_RESEARCH_UNFINISHED_AFTER = dt.timedelta(hours=2)
+# 2026-12-15: live snapshots are event-driven (only when a CPI/PCE release is inside the capture window), so a
+# quiet fortnight writes none. The label says weekly; age alone never grades this line (the capture tasks'
+# own heartbeats do), only a release due within 24 h without a snapshot (amber) or one missed (red).
+NOWCAST_LIVE_EXPECTED = dt.timedelta(days=7)
+# How far ahead the ok detail looks for the next formula release.
+NOWCAST_NEXT_RELEASE_HORIZON = dt.timedelta(days=62)
 # FIX: a judgment release inside this window of now with no late check is flagged (also for 24 h after it).
 LATE_CHECK_HEALTH_WINDOW = dt.timedelta(hours=24)
 # FIX: how long a research alert stays on the health panel.
@@ -288,15 +298,21 @@ _ANY_CALL_SQL = (
     "SELECT 1 FROM tier1_predictions WHERE event_title = ? "
     "AND abs(julianday(event_time_utc) - julianday(?)) < ? LIMIT 1"
 )
+# Any live snapshot yet for an upcoming release (2026-12-15: the nowcast_live due check).
+_ANY_LIVE_SNAPSHOT_SQL = (
+    "SELECT 1 FROM tier1_nowcast_snapshots WHERE kind = 'live' AND event_title = ? "
+    "AND abs(julianday(event_time_utc) - julianday(?)) < ? LIMIT 1"
+)
 
 
 def _missed_release_item(
     key: str, label: str, now: dt.datetime, dash: sqlite3.Connection, bt: sqlite3.Connection,
     titles: list[str], present_sql: str, last_success: Optional[dt.datetime], *, check_due: bool,
+    due_sql: str = _ANY_CALL_SQL, due_label: str = "due within 24h without a call", expected: dt.timedelta = _D,
 ) -> HealthItem:
     """
     Red when a covered USD release in the last 7 days had no pre-release
-    row; amber (research only) when one due within 24h has no call yet.
+    row; amber (check_due) when one due within 24h has no due_sql row yet.
     last_success is informational: these captures are graded by misses.
     """
     missed = [
@@ -309,16 +325,16 @@ def _missed_release_item(
         due = [
             f"{title} {_sast(_parse_utc(when))}"
             for title, when in _occurrences(dash, titles, now, now + TIER1_DUE_WINDOW, include_start=False)
-            if not _has_row(bt, _ANY_CALL_SQL, title, when, before_release=False)
+            if not _has_row(bt, due_sql, title, when, before_release=False)
         ]
     parts = []
     if missed:
         parts.append(_list_detail("missed", missed))
     if due:
-        parts.append(_list_detail("due within 24h without a call", due))
+        parts.append(_list_detail(due_label, due))
     status = "red" if missed else "amber" if due else "ok"
     age = (now - last_success).total_seconds() if last_success is not None else None
-    return HealthItem(key, label, status, last_success, age, int(_D.total_seconds()), "; ".join(parts))
+    return HealthItem(key, label, status, last_success, age, int(expected.total_seconds()), "; ".join(parts))
 
 
 def _late_check_missing(bt: sqlite3.Connection, title: str, release: dt.datetime, now: dt.datetime) -> bool:
@@ -350,6 +366,21 @@ def _late_check_missing(bt: sqlite3.Connection, title: str, release: dt.datetime
     return False
 
 
+def _unfinished_research_run(
+    plan: Optional[ops_state.JobRun], done: Optional[ops_state.JobRun], now: dt.datetime,
+) -> Optional[dt.datetime]:
+    """
+    2026-12-15: the plan stamp of a run that never reached `tier1_research.py done`, else None. No done stamp at
+    all is unknown, not a failure: before the SKILL.md gains the `done` step (and on deploy day) only plan stamps,
+    so comparing against nothing would be amber on every run.
+    """
+    if plan is None or plan.last_success_utc is None or done is None or done.last_success_utc is None:
+        return None
+    planned, finished = _as_utc(plan.last_success_utc), _as_utc(done.last_success_utc)
+    gap = TIER1_RESEARCH_UNFINISHED_AFTER
+    return planned if planned - finished > gap and now - planned > gap else None
+
+
 def _tier1_research_check(now: dt.datetime, conns: dict[str, sqlite3.Connection]) -> HealthItem:
     bt = conns["bt"]
     # Only the LLM research task's rows: capture-task rows (Cleveland formula, Kalshi market-implied) would make
@@ -361,7 +392,8 @@ def _tier1_research_check(now: dt.datetime, conns: dict[str, sqlite3.Connection]
         _newest(bt, "SELECT checked_at_utc FROM tier1_late_checks ORDER BY julianday(checked_at_utc) DESC LIMIT 1"),
     ]
     # FIX: `tier1_research.py plan` stamps a heartbeat on every run, so a quiet week (nothing to log) is not a dead task.
-    run = ops_state.get_job_runs(conns["ops"]).get("tier1_research")
+    jobs = ops_state.get_job_runs(conns["ops"])
+    run = jobs.get("tier1_research")
     if run is not None and run.last_success_utc is not None:
         stamps.append(_as_utc(run.last_success_utc))
     last = max((s for s in stamps if s is not None), default=None)
@@ -381,6 +413,9 @@ def _tier1_research_check(now: dt.datetime, conns: dict[str, sqlite3.Connection]
     ]
     if missing:
         notes.append(_list_detail("late check missing", missing))
+    unfinished = _unfinished_research_run(run, jobs.get("tier1_research_done"), now)
+    if unfinished is not None:
+        notes.append(f"last run planned at {_sast(unfinished)} but never finished")
     if not notes:
         return item
     detail = "; ".join(part for part in (item.detail, *notes) if part)
@@ -409,12 +444,38 @@ def _tier1_alerts_check(now: dt.datetime, conns: dict[str, sqlite3.Connection]) 
                       _list_detail(f"{len(alerts)} alert(s) in 72 h", entries))
 
 
+def _next_formula_release(dash: sqlite3.Connection, titles: list[str], now: dt.datetime) -> Optional[str]:
+    """'<title> <SAST>' of the next formula release: event_history first, else an unconfirmed macro_calendar date
+    (the capture's own fallback, scripts/capture_nowcast_from_cleveland._due_releases)."""
+    end = now + NOWCAST_NEXT_RELEASE_HORIZON
+    candidates = [(_parse_utc(when), title, "") for title, when in
+                  _occurrences(dash, titles, now, end, include_start=False)]
+    candidates += [(item.release_utc, item.title, " (unconfirmed date)")
+                   for item in unconfirmed_releases(dash, titles, now, end)]
+    if not candidates:
+        return None
+    when, title, suffix = min(candidates)
+    return f"{title} {_sast(when)}{suffix}"
+
+
 def _nowcast_live_check(now: dt.datetime, conns: dict[str, sqlite3.Connection]) -> HealthItem:
-    bt = conns["bt"]
+    """2026-12-15: event-driven -- amber from T-24h when a formula release has no live snapshot, red on a miss; an
+    ok line names the next formula release so a days-old snapshot reads as intended."""
+    bt, dash = conns["bt"], conns["dash"]
+    titles = tier1_titles(TIER1_FORMULA)
     last = _newest(bt, "SELECT recorded_at_utc FROM tier1_nowcast_snapshots WHERE kind = 'live' "
                        "ORDER BY julianday(recorded_at_utc) DESC LIMIT 1")
-    return _missed_release_item("nowcast_live", _NOWCAST_LIVE_LABEL, now, conns["dash"], bt,
-                                tier1_titles(TIER1_FORMULA), _PRE_RELEASE_LIVE_SNAPSHOT_SQL, last, check_due=False)
+    item = _missed_release_item("nowcast_live", _NOWCAST_LIVE_LABEL, now, dash, bt, titles,
+                                _PRE_RELEASE_LIVE_SNAPSHOT_SQL, last, check_due=True,
+                                due_sql=_ANY_LIVE_SNAPSHOT_SQL, due_label="due within 24h without a live snapshot",
+                                expected=NOWCAST_LIVE_EXPECTED)
+    if item.status != "ok":
+        return item
+    upcoming = _next_formula_release(dash, titles, now)
+    detail = (f"event-driven: next formula release {upcoming}" if upcoming is not None
+              else "event-driven: no upcoming formula release on the calendar")
+    return HealthItem(item.key, item.label, item.status, item.last_success_utc, item.age_seconds,
+                      item.expected_every_seconds, detail)
 
 
 def _read_marker(path: Path) -> Optional[dt.datetime]:
@@ -588,7 +649,8 @@ def build_health(
         ("tier1_research", _TIER1_RESEARCH_LABEL, day, lambda: _tier1_research_check(now, conns)),
         ("tier1_alerts", _TIER1_ALERTS_LABEL, int(RESEARCH_ALERT_TTL.total_seconds()),
          lambda: _tier1_alerts_check(now, conns)),
-        ("nowcast_live", _NOWCAST_LIVE_LABEL, day, lambda: _nowcast_live_check(now, conns)),
+        ("nowcast_live", _NOWCAST_LIVE_LABEL, int(NOWCAST_LIVE_EXPECTED.total_seconds()),
+         lambda: _nowcast_live_check(now, conns)),
         ("shock_reality_check", _JOBS["shock_reality_check"].label,
          int(_JOBS["shock_reality_check"].expected.total_seconds()), lambda: _shock_reality_check_check(now, conns)),
         job("article_accumulator"),

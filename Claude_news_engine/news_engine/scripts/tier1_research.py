@@ -6,6 +6,7 @@ task used to write, so fixed commands can be pre-approved and the rules live in 
     python scripts/tier1_research.py record-call        --event T --release ISO --instrument S --value V --confidence C --source SRC --direction D
     python scripts/tier1_research.py record-late-check (same arguments)
     python scripts/tier1_research.py alert --kind <reliability|security|blocked> --event "<title>" --message "<text>"
+    python scripts/tier1_research.py done
 
 plan prints JSON: every USD judgment-tier event (data_layer.tier1_events) within --days, with one status per
 tracked instrument: needs_call, covered, or late_check_due (with the reason and the call of record).
@@ -23,9 +24,13 @@ tell a quiet week from a dead task; a failed stamp never fails the plan.
 alert sends one Telegram notice for a RELIABILITY ALERT, SECURITY ALERT or RUN BLOCKED line of the research report
 and records it in ops research_alerts (the health panel shows it for 72 h). An identical alert already sent within
 24 h is not sent again. It never opens the dashboard or backtest DBs, so a broken DB cannot silence an alert.
+done (2026-12-15) is the research run's last step: it stamps the "tier1_research_done" heartbeat, so the health panel
+can tell a run that planned and then died or hung on a prompt ("last run planned at ... but never finished"). It never
+opens the dashboard or backtest DBs; unlike plan's stamp, a failed write exits 1 (the stamp is its only job).
 
 --dash-db is opened read-only (it supplies events and tracked instruments); --bt-db defaults to the live backtest
-DB. Exit 0 ok, 2 refused (one-line reason on stderr), 3 alert recorded but Telegram did not confirm (a retry sends).
+DB. Exit 0 ok, 1 done heartbeat not recorded, 2 refused (one-line reason on stderr), 3 alert recorded but Telegram
+did not confirm (a retry sends).
 """
 from __future__ import annotations
 
@@ -202,6 +207,22 @@ def _stamp_heartbeat(args: argparse.Namespace, now: dt.datetime) -> None:
         print(f"WARNING: research heartbeat not recorded: {exc}", file=sys.stderr)
 
 
+def _record_done(args: argparse.Namespace, now: dt.datetime) -> int:
+    """2026-12-15: the finish heartbeat. Written directly (not touch_heartbeat, which swallows errors) so a failed
+    stamp is visible to the run."""
+    try:
+        ops_conn = ops_state.get_connection(args.ops_db)
+        try:
+            ops_state.record_job_run(ops_conn, "tier1_research_done", now, 0)
+        finally:
+            ops_conn.close()
+    except Exception as exc:
+        print(f"ERROR: research done heartbeat not recorded: {exc}", file=sys.stderr)
+        return 1
+    print("done recorded")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -234,6 +255,8 @@ def _build_parser() -> argparse.ArgumentParser:
     alert.add_argument("--kind", required=True, choices=sorted(ALERT_KINDS), help="reliability | security | blocked")
     alert.add_argument("--event", required=True, help="event title, or 'run' when it concerns the whole run")
     alert.add_argument("--message", required=True, help="the alert line without its label")
+    done = sub.add_parser("done", help="stamp the finish heartbeat; the research run's last command")
+    add_ops_db(done)
     return parser
 
 
@@ -247,6 +270,8 @@ def main(argv: Optional[list[str]] = None, now: Optional[dt.datetime] = None) ->
             return _send_alert(args, ops_conn, now, notify_telegram.send_notice)
         finally:
             ops_conn.close()
+    if args.command == "done":       # ops DB only, like alert
+        return _record_done(args, now)
     dash_conn = open_dash_readonly(args.dash_db)
     bt_conn = backtest_store.get_connection(args.bt_db)
     try:

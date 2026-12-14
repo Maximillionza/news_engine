@@ -1177,12 +1177,13 @@ def test_score_and_record_event_passes_cot_positioning_through_to_score_bundle()
          patch.object(accumulator, "score_print_direction", return_value=None), \
          patch.object(accumulator, "_read_trend_signal", return_value=None), \
          patch.object(accumulator, "_read_kalshi_signal", return_value=(None, None)), \
-         patch.object(accumulator, "get_latest_prediction", return_value=None), \
+         patch.object(accumulator, "get_latest_prediction_for_occurrence", return_value=None), \
          patch.object(accumulator, "score_bundle", return_value=_fake_result()) as mock_score_bundle, \
          patch.object(accumulator, "_is_material_change", return_value=False):
         accumulator.score_and_record_event(
             conn=MagicMock(), event=event, all_events=[event], instruments=["XAUUSD"],
             sources=[], cot_positioning=sentinel_cot,
+            now=event.event_time_utc - dt.timedelta(hours=1),  # pre-release (2026-12-15 hindsight guard)
         )
 
     assert mock_score_bundle.call_args.kwargs["cot_positioning"] is sentinel_cot
@@ -1198,12 +1199,13 @@ def test_score_and_record_event_skips_fx_cross_instruments_without_calling_score
          patch.object(accumulator, "score_print_direction", return_value=None), \
          patch.object(accumulator, "_read_trend_signal", return_value=None), \
          patch.object(accumulator, "_read_kalshi_signal", return_value=(None, None)), \
-         patch.object(accumulator, "get_latest_prediction", return_value=None), \
+         patch.object(accumulator, "get_latest_prediction_for_occurrence", return_value=None), \
          patch.object(accumulator, "score_bundle", return_value=_fake_result()) as mock_score_bundle, \
          patch.object(accumulator, "_is_material_change", return_value=False):
         results = accumulator.score_and_record_event(
             conn=MagicMock(), event=event, all_events=[event],
             instruments=["GBPAUD", "XAUUSD"], sources=[],
+            now=event.event_time_utc - dt.timedelta(hours=1),  # pre-release (2026-12-15 hindsight guard)
         )
 
     mock_score_bundle.assert_called_once()  # only for XAUUSD, never for GBPAUD
@@ -1702,8 +1704,140 @@ def test_budget_log_stays_quiet_when_the_cap_alone_sets_the_sleep():
     print("PASS\n")
 
 
+# --- Hindsight guard (2026-12-15): nothing is scored at or after the release, and
+# each occurrence's stickiness seed / change check uses only its own rows. ---
+
+def _ppi_event(event_time, title="PPI m/m"):
+    return EconomicEvent(title=title, country="USD", impact="High", event_time_utc=event_time,
+                         forecast="0.2%", previous="0.3%")
+
+
+def _score_with_all_writers(conn, event, now, score_bundle_mock):
+    """score_and_record_event with every writer armed: print call, Kalshi read and per-instrument scoring."""
+    kalshi = MagicMock(strike=0.2, implied_direction="higher", implied_probability=0.6, open_interest=100.0,
+                       p_higher=None, p_in_line=None, p_lower=None)
+    with patch.object(accumulator, "build_event_news_bundle", return_value=_bundle(event, [], now)) as mock_fetch, \
+         patch.object(accumulator, "_read_precursor_events", return_value=[]), \
+         patch.object(accumulator, "score_print_direction",
+                      return_value=accumulator_print_direction.PrintCall("higher", 0.6, 3)), \
+         patch.object(accumulator, "_read_trend_signal", return_value=None), \
+         patch.object(accumulator, "_read_kalshi_signal", return_value=(kalshi, None)), \
+         patch.object(accumulator, "score_bundle", score_bundle_mock):
+        results = accumulator.score_and_record_event(conn, event, [event], ["XAUUSD"], [], now=now)
+    return results, mock_fetch
+
+
+def _row_count(conn, table):
+    return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def test_nothing_is_scored_or_written_at_or_after_the_release():
+    print("=== accumulator: hindsight -- at the release and after it, no fetch and no prediction/print/Kalshi/evidence/check row ===")
+    event_time = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    for now in (event_time, event_time + dt.timedelta(minutes=10)):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = store.get_connection(Path(tmp) / "test.db")
+            mock_score = MagicMock(return_value=_fake_result())
+            results, mock_fetch = _score_with_all_writers(conn, _ppi_event(event_time), now, mock_score)
+            assert results == {}
+            mock_fetch.assert_not_called()
+            mock_score.assert_not_called()
+            for table in ("predictions", "print_predictions", "kalshi_reads", "prediction_article_contributions", "check_log"):
+                assert _row_count(conn, table) == 0, f"{table} written at now={now.isoformat()}"
+            conn.close()
+    print("PASS\n")
+
+
+def test_one_second_before_the_release_still_scores_and_records():
+    print("=== accumulator: hindsight -- the cut-off is strict: a read one second before the release is still recorded ===")
+    event_time = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        results, _ = _score_with_all_writers(conn, _ppi_event(event_time), event_time - dt.timedelta(seconds=1),
+                                             MagicMock(return_value=_fake_result()))
+        assert "XAUUSD" in results
+        assert store.count_predictions(conn, "PPI m/m", "XAUUSD", event_time) == 1
+        assert _row_count(conn, "print_predictions") == 1 and _row_count(conn, "kalshi_reads") == 1
+        conn.close()
+    print("PASS\n")
+
+
+def test_prior_occurrence_row_does_not_suppress_or_seed_the_next_occurrence():
+    print("=== accumulator: hindsight -- last month's (post-release) row neither suppresses this month's first read nor seeds its stickiness (Core PPI m/m 2026-12-15) ===")
+    november = dt.datetime(2026, 11, 13, 13, 30, tzinfo=UTC_TZ)
+    december = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        # Same direction, probability and article count as the new read -- under the old
+        # title-wide lookup this was "unchanged, not recorded".
+        same = _fake_result(probability=0.6, direction=Direction.BULLISH)
+        store.record_prediction(conn, "Core PPI m/m", "XAUUSD", november, same.probability, "bullish",
+                                same.confidence, same.article_count, False,
+                                scored_at_utc=november + dt.timedelta(minutes=21))
+        mock_score = MagicMock(return_value=same)
+        _score_with_all_writers(conn, _ppi_event(december, "Core PPI m/m"), december - dt.timedelta(hours=20), mock_score)
+
+        assert mock_score.call_args.kwargs["current_direction"] is None, \
+            "the first read of an occurrence uses the plain threshold, not last month's direction"
+        assert store.count_predictions(conn, "Core PPI m/m", "XAUUSD", december) == 1, \
+            "this occurrence's first read must be recorded"
+        conn.close()
+    print("PASS\n")
+
+
+def test_stickiness_seed_comes_from_this_occurrences_own_latest_row():
+    print("=== accumulator: within one occurrence the seed and change check still use its latest row ===")
+    december = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        store.record_prediction(conn, "PPI m/m", "XAUUSD", december, 0.3, "bearish", 0.5, 5, False,
+                                scored_at_utc=december - dt.timedelta(hours=30))
+        mock_score = MagicMock(return_value=_fake_result(probability=0.32, direction=Direction.BEARISH))
+        _score_with_all_writers(conn, _ppi_event(december), december - dt.timedelta(hours=20), mock_score)
+        assert mock_score.call_args.kwargs["current_direction"] == "bearish"
+        assert store.count_predictions(conn, "PPI m/m", "XAUUSD", december) == 1, "unchanged -> not recorded"
+        conn.close()
+    print("PASS\n")
+
+
+def _sources_seen_by_cycle(events, now, db_dir):
+    """Runs one cycle with a real (never-called) AV source; returns it as the cycle left it."""
+    from data_layer.news_feed import AlphaVantageNewsSource
+    av = AlphaVantageNewsSource(api_key="fake-key-for-test")
+    with patch.object(accumulator, "fetch_calendar", return_value=events), \
+         patch.object(accumulator, "filter_relevant_events", side_effect=lambda evs, **kwargs: evs), \
+         patch.object(accumulator, "build_all_preview_sources", return_value=[av]), \
+         patch.object(accumulator, "build_event_news_bundle",
+                      side_effect=lambda event, *a, **k: EventNewsBundle(event=event, articles=[], as_of_utc=now)), \
+         patch.object(accumulator, "score_bundle", return_value=_fake_result()), \
+         patch.object(accumulator, "DASHBOARD_DB_PATH", Path(db_dir) / "dashboard.db"):
+        accumulator.run_accumulator_cycle(["XAUUSD"], db_path=Path(db_dir) / "test.db", now=now)
+    return av
+
+
+def test_accumulator_cycle_sets_fresh_window_near_release():
+    print("=== accumulator: an event within the final hour makes the AV source refetch a cache older than 15 min ===")
+    now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        av = _sources_seen_by_cycle([_fake_event(hours_from_now=0.5, now=now)], now, tmp)
+        assert av.fresh_within_s == 900, av.fresh_within_s
+    with tempfile.TemporaryDirectory() as tmp:
+        av = _sources_seen_by_cycle([_fake_event(hours_from_now=5, now=now)], now, tmp)
+        assert av.fresh_within_s is None, av.fresh_within_s
+    with tempfile.TemporaryDirectory() as tmp:
+        # One event in its final hour is enough, whatever else is active.
+        events = [_fake_event(hours_from_now=5, now=now, title="Later Event"), _fake_event(hours_from_now=0.5, now=now)]
+        av = _sources_seen_by_cycle(events, now, tmp)
+        assert av.fresh_within_s == 900, av.fresh_within_s
+    print("PASS\n")
+
+
 if __name__ == "__main__":
     test_score_and_record_event_skips_fx_cross_instruments_without_calling_score_bundle()
+    test_nothing_is_scored_or_written_at_or_after_the_release()
+    test_one_second_before_the_release_still_scores_and_records()
+    test_prior_occurrence_row_does_not_suppress_or_seed_the_next_occurrence()
+    test_stickiness_seed_comes_from_this_occurrences_own_latest_row()
     test_interval_far_when_nothing_active()
     test_interval_hourly_once_within_pre_event_window()
     test_interval_tighter_day_of_event()
@@ -1724,6 +1858,7 @@ if __name__ == "__main__":
     test_budget_log_stays_quiet_when_the_cap_alone_sets_the_sleep()
     test_run_accumulator_cycle_logs_a_check_on_successful_fetch()
     test_run_accumulator_cycle_does_not_log_a_check_on_failed_fetch()
+    test_accumulator_cycle_sets_fresh_window_near_release()
     test_four_active_events_in_one_run_write_one_check()
     test_budget_threshold_is_reached_by_runs_not_by_events()
     test_run_with_one_failed_fetch_and_the_rest_ok_still_writes_one_check()
@@ -1793,4 +1928,188 @@ def test_accumulator_iteration_heartbeats_only_on_a_completed_cycle():
                 interval = accumulator.run_accumulator_iteration(["XAUUSD"])
             hb.assert_not_called()
             assert interval == accumulator.ACCUMULATOR_FALLBACK_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+# --- Calendar cache across FF fetch refusals (2026-12-15, PPI day) ---
+# In the final hour the loop wakes every 5 minutes but FF may be fetched only
+# once per 10 (shared cooldown), so every other fetch raised FetchCooldownError
+# and the run was lost: 2-3 final-hour runs instead of ~12.
+
+from data_layer.calendar_feed import FetchCooldownError
+
+
+def _patched_cycle_env(tmp, fetch_side_effect):
+    """Context managers for run_accumulator_cycle with a scripted fetch_calendar."""
+    now_bundle = lambda event, *a, **k: EventNewsBundle(event=event, articles=[], as_of_utc=dt.datetime.now(UTC_TZ))
+    return [
+        patch.object(accumulator, "fetch_calendar", side_effect=fetch_side_effect),
+        patch.object(accumulator, "filter_relevant_events", side_effect=lambda events, **kwargs: events),
+        patch.object(accumulator, "build_all_preview_sources", return_value=[]),
+        patch.object(accumulator, "build_event_news_bundle", side_effect=now_bundle),
+        patch.object(accumulator, "score_bundle", return_value=_fake_result()),
+        patch.object(accumulator, "DASHBOARD_DB_PATH", Path(tmp) / "dashboard.db"),
+    ]
+
+
+def _check_rows(db_path, now):
+    conn = store.get_connection(db_path)
+    rows = store.count_recent_checks(conn, since=now - dt.timedelta(days=30))
+    conn.close()
+    return rows
+
+
+def test_cooldown_refusal_runs_on_the_cached_calendar():
+    print("=== accumulator: a fetch refused by the FF cooldown 5 minutes after a good fetch still runs, on the cached calendar ===")
+    now = dt.datetime(2026, 12, 15, 12, 30, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], FetchCooldownError("cooldown")]):
+                stack.enter_context(cm)
+            first = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            second = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=5))
+        assert first == [event]
+        assert second == [event], "the cooldown refusal must fall back to the cached calendar"
+        assert _check_rows(db_path, now) == 2, "both runs scored the active event"
+    print("PASS\n")
+
+
+def test_any_fetch_failure_runs_on_the_cached_calendar():
+    print("=== accumulator: a real network failure within 30 minutes of a good fetch also uses the cache ===")
+    now = dt.datetime(2026, 12, 15, 12, 30, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], Exception("network down")]):
+                stack.enter_context(cm)
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            second = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=30))
+        assert second == [event], "exactly 30 minutes old is still usable"
+    print("PASS\n")
+
+
+def test_stale_cache_is_not_used():
+    print("=== accumulator: a cache older than 30 minutes is not used: the failed fetch returns None and scores nothing ===")
+    now = dt.datetime(2026, 12, 15, 11, 0, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], FetchCooldownError("cooldown")]):
+                stack.enter_context(cm)
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            second = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=31))
+        assert second is None
+        assert _check_rows(db_path, now) == 1, "only the first run scored"
+    print("PASS\n")
+
+
+def test_stale_cache_warning_says_the_cycle_was_skipped_and_why(capsys):
+    print("=== accumulator: a failed fetch with a stale cache logs that NO run happened, with the cache age ===")
+    now = dt.datetime(2026, 12, 15, 11, 0, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], FetchCooldownError("cooldown")]):
+                stack.enter_context(cm)
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            capsys.readouterr()
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=31))
+    out = capsys.readouterr().out
+    assert "cycle skipped, nothing scored" in out
+    assert "cached calendar is 1860s old" in out
+    print("PASS\n")
+
+
+def test_no_cache_failed_fetch_still_returns_none():
+    print("=== accumulator: a failed fetch with nothing cached returns None, as before ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        with patch.object(accumulator, "fetch_calendar", side_effect=FetchCooldownError("cooldown")):
+            assert accumulator.run_accumulator_cycle(["XAUUSD"], db_path=Path(tmp) / "test.db") is None
+    print("PASS\n")
+
+
+def test_final_hour_gets_a_run_every_5_minutes_despite_the_cooldown():
+    print("=== accumulator: T-60 .. T-5 with every other fetch refused: 12 runs scored, each asking for 5 minutes ===")
+    release = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    event = _event_at(release, title="PPI m/m")
+    times = [release - dt.timedelta(minutes=m) for m in range(60, 0, -5)]
+    fetches = [[event] if i % 2 == 0 else FetchCooldownError("cooldown") for i in range(len(times))]
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, fetches):
+                stack.enter_context(cm)
+            for when in times:
+                events = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=when)
+                assert events == [event], f"run at {when:%H:%M} lost"
+                interval = accumulator.compute_accumulator_interval_seconds(events, now=when, recent_check_count=OVER_BUDGET)
+                assert interval == accumulator.FINAL_INTERVAL_SECONDS
+        assert _check_rows(db_path, release) == 12
+    print("PASS\n")
+
+
+def _iteration_after_failed_cycle():
+    with patch.object(accumulator, "run_accumulator_cycle", return_value=None), \
+         patch.object(accumulator, "filter_relevant_events", side_effect=lambda events, **kwargs: events), \
+         patch.object(accumulator, "touch_heartbeat") as hb:
+        interval = accumulator.run_accumulator_iteration(["XAUUSD"])
+    hb.assert_not_called()
+    return interval
+
+
+def test_failed_cycle_with_no_cache_sleeps_the_flat_fallback():
+    print("=== accumulator: cold-start fetch failure, nothing cached: 15-minute fallback ===")
+    assert accumulator._calendar_cache is None
+    assert _iteration_after_failed_cycle() == accumulator.ACCUMULATOR_FALLBACK_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+def test_failed_cycle_retries_on_the_cached_events_tier():
+    print("=== accumulator: failed cycle inside a final window known from the (even stale) cache retries in 5 minutes, not 15 ===")
+    now = dt.datetime.now(UTC_TZ)
+    soon = _fake_event(hours_from_now=0.5, now=now)
+    accumulator._calendar_cache = (now - dt.timedelta(hours=2), [soon])
+    assert _iteration_after_failed_cycle() == accumulator.FINAL_INTERVAL_SECONDS
+
+    # A far tier from the cache never stretches the fallback past 15 minutes.
+    far = _fake_event(hours_from_now=PRE_EVENT_WINDOW_HOURS + 50, now=now)
+    accumulator._calendar_cache = (now, [far])
+    assert _iteration_after_failed_cycle() == accumulator.ACCUMULATOR_FALLBACK_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+# --- A past event stops forcing the 15-minute tier (2026-12-15) ---
+# FF's feed never carries an actual, so `if event.actual` never skipped a
+# released event and every past event of the week pinned the 15-minute tier.
+
+def test_interval_ignores_an_event_past_its_grace_window():
+    print("=== accumulator interval: an event released 2 hours ago (no actual) gives FAR, not 15 minutes ===")
+    now = dt.datetime(2026, 12, 15, 15, 30, tzinfo=UTC_TZ)
+    past = _fake_event(hours_from_now=-2, now=now)
+    assert accumulator.compute_accumulator_interval_seconds([past], now=now) == accumulator.FAR_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+def test_interval_past_event_does_not_mask_the_next_events_tier():
+    print("=== accumulator interval: a past event plus one 40 hours out gives the hourly tier ===")
+    now = dt.datetime(2026, 12, 15, 15, 30, tzinfo=UTC_TZ)
+    events = [_fake_event(hours_from_now=-2, now=now, title="Past"), _fake_event(hours_from_now=40, now=now, title="Next")]
+    assert accumulator.compute_accumulator_interval_seconds(events, now=now) == accumulator.HOURLY_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+def test_interval_grace_window_edge():
+    print("=== accumulator interval: 29 minutes after release still FINAL; 31 minutes after, ignored ===")
+    now = dt.datetime(2026, 12, 15, 14, 0, tzinfo=UTC_TZ)
+    assert accumulator.compute_accumulator_interval_seconds(
+        [_fake_event(hours_from_now=-29 / 60, now=now)], now=now,
+    ) == accumulator.FINAL_INTERVAL_SECONDS
+    assert accumulator.compute_accumulator_interval_seconds(
+        [_fake_event(hours_from_now=-31 / 60, now=now)], now=now,
+    ) == accumulator.FAR_INTERVAL_SECONDS
     print("PASS\n")

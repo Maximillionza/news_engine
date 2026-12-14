@@ -25,8 +25,8 @@ def test_auto_confirms_clear_classifications_and_leaves_ambiguous_ones():
         conn = get_connection(db_path)
         clear_time = dt.datetime(2026, 8, 1, 12, 30, tzinfo=dt.timezone.utc)
         ambiguous_time = dt.datetime(2026, 8, 2, 12, 30, tzinfo=dt.timezone.utc)
-        record_prediction(conn, "NFP", "XAUUSD", clear_time, 0.7, "bullish", 0.4, 8, False)
-        record_prediction(conn, "CPI", "US30", ambiguous_time, 0.6, "bearish", 0.3, 5, False)
+        record_prediction(conn, "NFP", "XAUUSD", clear_time, 0.7, "bullish", 0.4, 8, False, scored_at_utc=clear_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
+        record_prediction(conn, "CPI", "US30", ambiguous_time, 0.6, "bearish", 0.3, 5, False, scored_at_utc=ambiguous_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
 
         def fake_classify(instrument, event_time_utc):
             if instrument == "XAUUSD":
@@ -58,8 +58,8 @@ def test_auto_confirm_skips_a_row_that_raises_and_continues():
         conn = get_connection(db_path)
         bad_time = dt.datetime(2026, 8, 1, 12, 30, tzinfo=dt.timezone.utc)
         good_time = dt.datetime(2026, 8, 2, 12, 30, tzinfo=dt.timezone.utc)
-        record_prediction(conn, "BadEvent", "US30", bad_time, 0.7, "bullish", 0.4, 8, False)
-        record_prediction(conn, "NFP", "XAUUSD", good_time, 0.6, "bullish", 0.3, 5, False)
+        record_prediction(conn, "BadEvent", "US30", bad_time, 0.7, "bullish", 0.4, 8, False, scored_at_utc=bad_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
+        record_prediction(conn, "NFP", "XAUUSD", good_time, 0.6, "bullish", 0.3, 5, False, scored_at_utc=good_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
 
         def fake_classify(instrument, event_time_utc):
             if instrument == "US30":
@@ -105,7 +105,7 @@ def test_below_threshold_older_than_3_days_is_recorded_final_neutral():
     with tempfile.TemporaryDirectory() as tmp:
         conn = get_connection(Path(tmp) / "test.db")
         event_time = dt.datetime(2026, 8, 20, 12, 30, tzinfo=dt.timezone.utc)
-        record_prediction(conn, "CPI", "US30", event_time, 0.6, "bearish", 0.3, 5, False)
+        record_prediction(conn, "CPI", "US30", event_time, 0.6, "bearish", 0.3, 5, False, scored_at_utc=event_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
 
         with patch.object(scoring.outcome_classifier, "classify", side_effect=_below_threshold):
             summary = confirm_cli.run_auto_confirm_phase(conn, now=NOW)
@@ -131,8 +131,8 @@ def test_below_threshold_within_3_days_stays_awaiting():
         conn = get_connection(Path(tmp) / "test.db")
         younger = NOW - dt.timedelta(days=2, hours=23)
         exactly_3_days = NOW - dt.timedelta(days=3)
-        record_prediction(conn, "CPI", "US30", younger, 0.6, "bearish", 0.3, 5, False)
-        record_prediction(conn, "NFP", "XAUUSD", exactly_3_days, 0.6, "bullish", 0.3, 5, False)
+        record_prediction(conn, "CPI", "US30", younger, 0.6, "bearish", 0.3, 5, False, scored_at_utc=younger - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
+        record_prediction(conn, "NFP", "XAUUSD", exactly_3_days, 0.6, "bullish", 0.3, 5, False, scored_at_utc=exactly_3_days - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
 
         with patch.object(scoring.outcome_classifier, "classify", side_effect=_below_threshold):
             summary = confirm_cli.run_auto_confirm_phase(conn, now=NOW)
@@ -151,7 +151,7 @@ def test_fetch_failure_older_than_3_days_is_not_finalised():
     with tempfile.TemporaryDirectory() as tmp:
         conn = get_connection(Path(tmp) / "test.db")
         event_time = NOW - dt.timedelta(days=10)
-        record_prediction(conn, "CPI", "US30", event_time, 0.6, "bearish", 0.3, 5, False)
+        record_prediction(conn, "CPI", "US30", event_time, 0.6, "bearish", 0.3, 5, False, scored_at_utc=event_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
 
         def fetch_failed(instrument, event_time_utc):
             return ClassificationResult(direction=None, move_pct=None, note="Dukascopy fetch failed: no data")
@@ -171,7 +171,7 @@ def test_final_rows_are_never_re_polled():
     with tempfile.TemporaryDirectory() as tmp:
         conn = get_connection(Path(tmp) / "test.db")
         event_time = NOW - dt.timedelta(days=10)
-        record_prediction(conn, "CPI", "US30", event_time, 0.6, "bearish", 0.3, 5, False)
+        record_prediction(conn, "CPI", "US30", event_time, 0.6, "bearish", 0.3, 5, False, scored_at_utc=event_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
 
         with patch.object(scoring.outcome_classifier, "classify", side_effect=_below_threshold) as fake:
             first = confirm_cli.run_auto_confirm_phase(conn, now=NOW)
@@ -190,7 +190,7 @@ def test_clear_move_is_still_auto_confirmed_regardless_of_age():
     with tempfile.TemporaryDirectory() as tmp:
         conn = get_connection(Path(tmp) / "test.db")
         event_time = NOW - dt.timedelta(days=10)
-        record_prediction(conn, "NFP", "XAUUSD", event_time, 0.7, "bullish", 0.4, 8, False)
+        record_prediction(conn, "NFP", "XAUUSD", event_time, 0.7, "bullish", 0.4, 8, False, scored_at_utc=event_time - dt.timedelta(hours=1))  # pre-release (2026-12-15 hindsight guard)
 
         def clear_move(instrument, event_time_utc):
             return ClassificationResult(direction=Direction.BULLISH, move_pct=0.34, note="Dukascopy: +0.34% in 30min (auto)")
