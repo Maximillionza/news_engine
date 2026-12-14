@@ -32,66 +32,119 @@ def _fake_multi_events_response(*event_tickers):
     return {"events": [{"event_ticker": t} for t in event_tickers]}
 
 
-def _fake_markets_response(strikes):
-    """strikes: list of (floor_strike, yes_bid, yes_ask, open_interest_fp) tuples."""
+def _fake_markets_response(strikes, strike_type="greater"):
+    """strikes: list of (floor_strike, yes_bid, yes_ask, open_interest_fp) tuples, all of one strike_type."""
     return {
         "markets": [
             {
                 "floor_strike": s, "yes_bid_dollars": str(bid), "yes_ask_dollars": str(ask),
-                "open_interest_fp": str(oi),
+                "open_interest_fp": str(oi), "strike_type": strike_type,
             }
             for s, bid, ask, oi in strikes
         ]
     }
 
 
-def test_get_market_read_picks_nearest_strike_and_computes_midpoint():
-    print("=== kalshi_feed: get_market_read picks the strike nearest target_strike, midpoint = (bid+ask)/2 ===")
-    strikes_response = _fake_markets_response([
-        (0.1, "0.30", "0.40", "50"),
-        (0.2, "0.60", "0.70", "80"),  # nearest to target_strike=0.19
-        (0.3, "0.10", "0.20", "60"),
-    ])
+def _read(strikes, target_strike, tick, series="KXU3", event="KXU3-26NOV", strike_type="greater"):
     with patch.object(kalshi_feed.requests, "get") as mock_get:
         mock_get.side_effect = [
-            _fake_response(_fake_events_response("KXCPI-26AUG")),
-            _fake_response(strikes_response),
+            _fake_response(_fake_events_response(event)),
+            _fake_response(_fake_markets_response(strikes, strike_type)),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.19)
-        assert result is not None
-        assert result.strike == 0.2
-        assert abs(result.implied_probability - 0.65) < 1e-9  # (0.60+0.70)/2
-        assert result.open_interest == 80.0
+        return kalshi_feed.get_market_read(series, dt.date(2026, 11, 1), target_strike=target_strike, tick=tick)
+
+
+# The live KXU3-26NOV ladder read 2026-12-04 (bid, ask): 3.9 .92/.93, 4.0 .63/.65, 4.1 .32/.35, 4.2 .05/.06.
+_U3_LADDER = [
+    (3.9, "0.92", "0.93", "500"),
+    (4.0, "0.63", "0.65", "500"),
+    (4.1, "0.32", "0.35", "500"),
+    (4.2, "0.05", "0.06", "500"),
+]
+
+
+def test_get_market_read_no_at_the_forecast_strike_is_not_lower():
+    print("=== kalshi_feed: a 33.5% yes at the forecast strike is NOT 'lower': the no side holds the in-line print ===")
+    # The old single-strike read called this 'lower' (midpoint 0.335 < 0.45). From the ladder:
+    # P(above 4.1) = 0.335, P(below 4.1) = 1 - P(above 4.0) = 0.36, in line = 0.305: no side has 55%.
+    result = _read(_U3_LADDER, target_strike=4.1, tick=0.1)
+    assert result is not None
+    assert result.implied_direction == "in_line"
+    assert abs(result.p_higher - 0.335) < 1e-9
+    assert abs(result.p_lower - 0.36) < 1e-9
+    assert abs(result.p_in_line - 0.305) < 1e-9
+    assert abs(result.implied_probability - 0.305) < 1e-9
+    assert result.strike == 4.1
     print("PASS\n")
 
 
-def test_get_market_read_discretizes_higher_lower_in_line():
-    print("=== kalshi_feed: get_market_read discretizes the midpoint into higher/lower/in_line at the 0.55/0.45 thresholds ===")
-    for bid, ask, expected in [("0.60", "0.70", "higher"), ("0.20", "0.30", "lower"), ("0.48", "0.50", "in_line")]:
-        strikes_response = _fake_markets_response([(0.1, bid, ask, "50")])
-        with patch.object(kalshi_feed.requests, "get") as mock_get:
-            mock_get.side_effect = [
-                _fake_response(_fake_events_response("KXCPI-26AUG")),
-                _fake_response(strikes_response),
-            ]
-            result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.1)
-            assert result.implied_direction == expected, f"bid={bid} ask={ask} expected {expected}, got {result.implied_direction}"
+def test_get_market_read_three_way_thresholds():
+    print("=== kalshi_feed: 'higher' needs P(above forecast) > 0.55, 'lower' needs P(below forecast) > 0.55 ===")
+    higher = _read([(0.1, "0.85", "0.87", "50"), (0.2, "0.60", "0.62", "50")], target_strike=0.2, tick=0.1)
+    assert higher.implied_direction == "higher" and abs(higher.implied_probability - 0.61) < 1e-9
+    lower = _read([(0.1, "0.30", "0.32", "50"), (0.2, "0.10", "0.12", "50")], target_strike=0.2, tick=0.1)
+    assert lower.implied_direction == "lower" and abs(lower.implied_probability - 0.69) < 1e-9
+    # Exactly at the bar is not over it.
+    edge = _read([(0.1, "0.95", "0.95", "50"), (0.2, "0.55", "0.55", "50")], target_strike=0.2, tick=0.1)
+    assert edge.implied_direction == "in_line" and abs(edge.p_higher - 0.55) < 1e-9
     print("PASS\n")
 
 
-def test_get_market_read_tie_break_picks_lower_strike():
-    print("=== kalshi_feed: an exact midpoint tie between two strikes picks the LOWER one, deterministically ===")
-    strikes_response = _fake_markets_response([
-        (0.1, "0.40", "0.50", "50"),
-        (0.3, "0.40", "0.50", "50"),
-    ])  # target_strike=0.2 is exactly equidistant from 0.1 and 0.3
-    with patch.object(kalshi_feed.requests, "get") as mock_get:
-        mock_get.side_effect = [
-            _fake_response(_fake_events_response("KXCPI-26AUG")),
-            _fake_response(strikes_response),
-        ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2)
-        assert result.strike == 0.1
+def test_get_market_read_interpolates_between_strikes():
+    print("=== kalshi_feed: a forecast between strikes (NFP 92K on a 25K ladder) is read off the line between them ===")
+    strikes = [(75000, "0.80", "0.82", "300"), (100000, "0.60", "0.62", "300"), (125000, "0.30", "0.32", "300")]
+    result = _read(strikes, target_strike=92000.0, tick=1000.0, series="KXPAYROLLS", event="KXPAYROLLS-26NOV")
+    # S(92K) = 0.81 - 0.20 * 17/25 = 0.674; S(91K) = 0.81 - 0.20 * 16/25 = 0.682.
+    assert abs(result.p_higher - 0.674) < 1e-9
+    assert abs(result.p_lower - 0.318) < 1e-9
+    assert result.implied_direction == "higher"
+    assert result.open_interest == 300.0
+    print("PASS\n")
+
+
+def test_get_market_read_needs_liquid_strikes_on_both_sides_of_the_band():
+    print("=== kalshi_feed: no read when the liquid strikes do not reach forecast - tick (no extrapolation past the ladder) ===")
+    # Forecast sits on the lowest strike: P(above forecast - tick) is unknown.
+    assert _read([(0.2, "0.60", "0.62", "50"), (0.3, "0.20", "0.22", "50")], target_strike=0.2, tick=0.1) is None
+    # The lower strike exists but is illiquid (spread 0.40 > MAX_SPREAD): same, no read.
+    assert _read([(0.1, "0.40", "0.80", "50"), (0.2, "0.60", "0.62", "50")], target_strike=0.2, tick=0.1) is None
+    print("PASS\n")
+
+
+def test_get_market_read_crossed_quotes_are_made_non_increasing():
+    print("=== kalshi_feed: P(above) never rises with the strike; a crossed quote takes the lower neighbour's value ===")
+    # 0.2 quotes above 0.1 (noise): forced down to 0.5, so P(above 0.2) = 0.5, P(below 0.2) = 0.5.
+    result = _read([(0.1, "0.49", "0.51", "50"), (0.2, "0.69", "0.71", "50")], target_strike=0.2, tick=0.1)
+    assert abs(result.p_higher - 0.5) < 1e-9 and abs(result.p_lower - 0.5) < 1e-9
+    assert result.implied_direction == "in_line"
+    print("PASS\n")
+
+
+def test_get_market_read_at_least_ladder_is_shifted_one_step():
+    print("=== kalshi_feed: an 'at least X' ladder (KXISMPMI, KXJOBLESSCLAIMS) is read as 'above X - tick' ===")
+    # Review case: ISM forecast 49.0. 'At least 49' = 0.58 already holds a 49.0 print, so it is not
+    # P(higher). As 'above': 47.9 -> .85, 48.9 -> .58, 49.9 -> .25. S(49.0) = .58 - .33 * 0.1 = .547,
+    # P(below 49.0) = 1 - S(48.9) = .42: no side over 0.55, in line (the unshifted read said 'higher' .58).
+    strikes = [(48, "0.84", "0.86", "100"), (49, "0.57", "0.59", "100"), (50, "0.24", "0.26", "100")]
+    result = _read(strikes, target_strike=49.0, tick=0.1, series="KXISMPMI", event="KXISMPMI-26NOV",
+                   strike_type="greater_or_equal")
+    assert result is not None
+    assert abs(result.p_higher - 0.547) < 1e-9
+    assert abs(result.p_lower - 0.42) < 1e-9
+    assert result.implied_direction == "in_line"
+    print("PASS\n")
+
+
+def test_get_market_read_refuses_an_unknown_strike_type():
+    print("=== kalshi_feed: a strike_type other than greater / greater_or_equal (or none) gives no read ===")
+    for kind in ("less", "between", None):
+        assert _read(_U3_LADDER, target_strike=4.1, tick=0.1, strike_type=kind) is None, kind
+    print("PASS\n")
+
+
+def test_get_market_read_rejects_a_non_positive_tick():
+    print("=== kalshi_feed: a missing or zero tick is a caller bug, reported as no read (the fetch wrapper swallows it) ===")
+    assert _read(_U3_LADDER, target_strike=4.1, tick=0.0) is None
     print("PASS\n")
 
 
@@ -99,7 +152,7 @@ def test_get_market_read_returns_none_when_no_events():
     print("=== kalshi_feed: get_market_read returns None when the series has no current event ===")
     with patch.object(kalshi_feed.requests, "get") as mock_get:
         mock_get.side_effect = [_fake_response({"events": []})]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.1)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.1, tick=0.1)
         assert result is None
     print("PASS\n")
 
@@ -111,7 +164,7 @@ def test_get_market_read_returns_none_when_no_markets():
             _fake_response(_fake_events_response("KXCPI-26AUG")),
             _fake_response({"markets": []}),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.1)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.1, tick=0.1)
         assert result is None
     print("PASS\n")
 
@@ -119,7 +172,7 @@ def test_get_market_read_returns_none_when_no_markets():
 def test_get_market_read_returns_none_on_request_failure():
     print("=== kalshi_feed: get_market_read returns None (not a crash) when the request fails ===")
     with patch.object(kalshi_feed.requests, "get", side_effect=Exception("network down")):
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.1)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.1, tick=0.1)
         assert result is None
     print("PASS\n")
 
@@ -127,6 +180,7 @@ def test_get_market_read_returns_none_on_request_failure():
 def test_get_market_read_filters_markets_by_event_ticker_not_series_ticker():
     print("=== kalshi_feed: get_market_read filters /markets by event_ticker, not series_ticker, to scope to exactly one event ===")
     strikes_response = _fake_markets_response([
+        (0.1, "0.80", "0.90", "80"),
         (0.2, "0.60", "0.70", "80"),
     ])
     with patch.object(kalshi_feed.requests, "get") as mock_get:
@@ -134,7 +188,7 @@ def test_get_market_read_filters_markets_by_event_ticker_not_series_ticker():
             _fake_response(_fake_events_response("KXCPI-26AUG")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2, tick=0.1)
         assert result is not None
         # Verify the second call (markets fetch) uses event_ticker, not series_ticker
         markets_call_params = mock_get.call_args_list[1].kwargs["params"]
@@ -146,8 +200,9 @@ def test_get_market_read_filters_markets_by_event_ticker_not_series_ticker():
 
 
 def test_get_market_read_returns_none_when_open_interest_below_floor():
-    print("=== kalshi_feed: get_market_read returns None when the nearest strike's open_interest_fp is below MIN_KALSHI_OPEN_INTEREST ===")
+    print("=== kalshi_feed: get_market_read returns None when the strikes around the forecast are below MIN_KALSHI_OPEN_INTEREST ===")
     strikes_response = _fake_markets_response([
+        (0.1, "0.80", "0.90", str(kalshi_feed.MIN_KALSHI_OPEN_INTEREST - 1)),  # below the floor
         (0.2, "0.60", "0.70", str(kalshi_feed.MIN_KALSHI_OPEN_INTEREST - 1)),  # below the floor
     ])
     with patch.object(kalshi_feed.requests, "get") as mock_get:
@@ -155,14 +210,15 @@ def test_get_market_read_returns_none_when_open_interest_below_floor():
             _fake_response(_fake_events_response("KXCPI-26AUG")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2, tick=0.1)
         assert result is None
     print("PASS\n")
 
 
 def test_get_market_read_uses_strike_exactly_at_open_interest_floor():
-    print("=== kalshi_feed: get_market_read uses the nearest strike when open_interest_fp is exactly AT MIN_KALSHI_OPEN_INTEREST (at/above floor -> used) ===")
+    print("=== kalshi_feed: get_market_read uses strikes whose open_interest_fp is exactly AT MIN_KALSHI_OPEN_INTEREST (at/above floor -> used) ===")
     strikes_response = _fake_markets_response([
+        (0.1, "0.80", "0.90", str(kalshi_feed.MIN_KALSHI_OPEN_INTEREST)),  # exactly at the floor
         (0.2, "0.60", "0.70", str(kalshi_feed.MIN_KALSHI_OPEN_INTEREST)),  # exactly at the floor
     ])
     with patch.object(kalshi_feed.requests, "get") as mock_get:
@@ -170,7 +226,7 @@ def test_get_market_read_uses_strike_exactly_at_open_interest_floor():
             _fake_response(_fake_events_response("KXCPI-26AUG")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2, tick=0.1)
         assert result is not None
         assert result.open_interest == kalshi_feed.MIN_KALSHI_OPEN_INTEREST
     print("PASS\n")
@@ -179,6 +235,7 @@ def test_get_market_read_uses_strike_exactly_at_open_interest_floor():
 def test_get_market_read_selects_event_matching_event_month_among_multiple():
     print("=== kalshi_feed: get_market_read selects the event whose ticker matches event_month when multiple events are open at once ===")
     strikes_response = _fake_markets_response([
+        (0.1, "0.80", "0.90", "80"),
         (0.2, "0.60", "0.70", "80"),
     ])
     with patch.object(kalshi_feed.requests, "get") as mock_get:
@@ -186,7 +243,7 @@ def test_get_market_read_selects_event_matching_event_month_among_multiple():
             _fake_response(_fake_multi_events_response("KXCPI-26AUG", "KXCPI-26SEP")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2, tick=0.1)
         assert result is not None
         markets_call_params = mock_get.call_args_list[1].kwargs["params"]
         assert markets_call_params["event_ticker"] == "KXCPI-26AUG"
@@ -199,7 +256,7 @@ def test_get_market_read_returns_none_when_no_event_matches_event_month():
         mock_get.side_effect = [
             _fake_response(_fake_multi_events_response("KXCPI-26SEP", "KXCPI-26OCT")),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2, tick=0.1)
         assert result is None
         # Only the /events call should have happened — no /markets fetch
         # for a month that was never resolved to an event ticker.
@@ -221,7 +278,7 @@ def test_get_market_read_returns_none_on_strike_unit_mismatch():
             _fake_response(_fake_events_response("KXPAYROLLS-26AUG")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read("KXPAYROLLS", dt.date(2026, 8, 1), target_strike=175000.0)
+        result = kalshi_feed.get_market_read("KXPAYROLLS", dt.date(2026, 8, 1), target_strike=175000.0, tick=1000.0)
         assert result is None
     print("PASS\n")
 
@@ -241,7 +298,7 @@ def test_get_market_read_does_not_reject_target_strike_near_ladder_edge():
             _fake_response(_fake_events_response("KXPAYROLLS-26AUG")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read("KXPAYROLLS", dt.date(2026, 8, 1), target_strike=175000.0)
+        result = kalshi_feed.get_market_read("KXPAYROLLS", dt.date(2026, 8, 1), target_strike=175000.0, tick=1000.0)
         assert result is not None
         assert result.strike == 175000.0
     print("PASS\n")
@@ -250,6 +307,7 @@ def test_get_market_read_does_not_reject_target_strike_near_ladder_edge():
 def test_get_market_read_fetches_events_with_series_ticker_as_query_param():
     print("=== kalshi_feed: get_market_read fetches /events with series_ticker as a query param, not a /series/{ticker}/events path ===")
     strikes_response = _fake_markets_response([
+        (0.1, "0.80", "0.90", "80"),
         (0.2, "0.60", "0.70", "80"),
     ])
     with patch.object(kalshi_feed.requests, "get") as mock_get:
@@ -257,7 +315,7 @@ def test_get_market_read_fetches_events_with_series_ticker_as_query_param():
             _fake_response(_fake_events_response("KXCPI-26AUG")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2)
+        result = kalshi_feed.get_market_read("KXCPI", dt.date(2026, 8, 1), target_strike=0.2, tick=0.1)
         assert result is not None
         # Verify the first call (events fetch) hits the plain /events endpoint
         # with series_ticker passed as a query param, not baked into the path.
@@ -272,13 +330,13 @@ def test_get_market_read_fetches_events_with_series_ticker_as_query_param():
 
 def test_resolve_event_ticker_by_date_matches_exact_date():
     print("=== R4: get_market_read_by_date resolves a date-ticketed event on an exact date match ===")
-    strikes_response = _fake_markets_response([(0.2, "0.60", "0.70", "80")])
+    strikes_response = _fake_markets_response([(0.1, "0.80", "0.90", "80"), (0.2, "0.60", "0.70", "80")])
     with patch.object(kalshi_feed.requests, "get") as mock_get:
         mock_get.side_effect = [
             _fake_response(_fake_multi_events_response("KXUSRETAIL-26JUL16", "KXUSRETAIL-26AUG14")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read_by_date("KXUSRETAIL", dt.date(2026, 8, 14), target_strike=0.2)
+        result = kalshi_feed.get_market_read_by_date("KXUSRETAIL", dt.date(2026, 8, 14), target_strike=0.2, tick=0.1)
         assert result is not None
         markets_call_params = mock_get.call_args_list[1].kwargs["params"]
         assert markets_call_params["event_ticker"] == "KXUSRETAIL-26AUG14"
@@ -287,7 +345,7 @@ def test_resolve_event_ticker_by_date_matches_exact_date():
 
 def test_resolve_event_ticker_by_date_falls_back_to_one_day_tolerance():
     print("=== R4: get_market_read_by_date falls back to +/-1 day when no event matches the exact date ===")
-    strikes_response = _fake_markets_response([(0.2, "0.60", "0.70", "80")])
+    strikes_response = _fake_markets_response([(0.1, "0.80", "0.90", "80"), (0.2, "0.60", "0.70", "80")])
     with patch.object(kalshi_feed.requests, "get") as mock_get:
         # Ticket dated one day AFTER the requested date — the exact-date
         # pass finds nothing, the tolerance pass should still resolve it.
@@ -295,7 +353,7 @@ def test_resolve_event_ticker_by_date_falls_back_to_one_day_tolerance():
             _fake_response(_fake_events_response("KXUSRETAIL-26AUG15")),
             _fake_response(strikes_response),
         ]
-        result = kalshi_feed.get_market_read_by_date("KXUSRETAIL", dt.date(2026, 8, 14), target_strike=0.2)
+        result = kalshi_feed.get_market_read_by_date("KXUSRETAIL", dt.date(2026, 8, 14), target_strike=0.2, tick=0.1)
         assert result is not None
         markets_call_params = mock_get.call_args_list[1].kwargs["params"]
         assert markets_call_params["event_ticker"] == "KXUSRETAIL-26AUG15"
@@ -308,7 +366,7 @@ def test_resolve_event_ticker_by_date_fails_closed_with_no_match():
         mock_get.side_effect = [
             _fake_response(_fake_events_response("KXUSRETAIL-26SEP16")),  # far outside +/-1 day
         ]
-        result = kalshi_feed.get_market_read_by_date("KXUSRETAIL", dt.date(2026, 8, 14), target_strike=0.2)
+        result = kalshi_feed.get_market_read_by_date("KXUSRETAIL", dt.date(2026, 8, 14), target_strike=0.2, tick=0.1)
         assert result is None
         assert mock_get.call_count == 1  # never reached the /markets fetch
     print("PASS\n")
@@ -429,9 +487,14 @@ def test_get_ladder_only_reads_events_and_markets():
 
 
 if __name__ == "__main__":
-    test_get_market_read_picks_nearest_strike_and_computes_midpoint()
-    test_get_market_read_discretizes_higher_lower_in_line()
-    test_get_market_read_tie_break_picks_lower_strike()
+    test_get_market_read_no_at_the_forecast_strike_is_not_lower()
+    test_get_market_read_three_way_thresholds()
+    test_get_market_read_interpolates_between_strikes()
+    test_get_market_read_needs_liquid_strikes_on_both_sides_of_the_band()
+    test_get_market_read_crossed_quotes_are_made_non_increasing()
+    test_get_market_read_at_least_ladder_is_shifted_one_step()
+    test_get_market_read_refuses_an_unknown_strike_type()
+    test_get_market_read_rejects_a_non_positive_tick()
     test_get_market_read_returns_none_when_no_events()
     test_get_market_read_returns_none_when_no_markets()
     test_get_market_read_returns_none_on_request_failure()

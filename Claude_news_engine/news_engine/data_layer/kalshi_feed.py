@@ -22,20 +22,42 @@ from config.settings import MIN_KALSHI_OPEN_INTEREST
 
 KALSHI_BASE_URL = "https://external-api.kalshi.com/trade-api/v2"
 
-# Discretization thresholds for the yes-price midpoint (0.0-1.0) into a
-# direction call — same three-way shape scoring/print_direction.py's
-# score_print_direction() already uses, just fed by a market price
-# instead of a lexicon hit-count.
-HIGHER_THRESHOLD = 0.55
-LOWER_THRESHOLD = 0.45
+# A side is called only when the ladder gives it more than this share of the
+# probability: 'higher' needs P(print above the forecast) > 0.55, 'lower' needs
+# P(print below the forecast) > 0.55, anything else is 'in_line' (no lean).
+# Same 0.55 bar the old single-strike read used (its 0.45 'lower' bar was the
+# same bar seen from the yes side).
+SIDE_THRESHOLD = 0.55
+
+# Liquidity rule for a strike to count, the same three tests webapp/tier1_market.py
+# applies to its ladder: open interest at the floor, a quoted ask, ask - bid at most
+# MAX_SPREAD (dollars = probability points).
+MAX_SPREAD = 0.25
+_EPS = 1e-9
 
 
 @dataclass
 class KalshiRead:
-    strike: float
+    """
+    Fix 2026-12-06 (owner said yes): a Kalshi strike is "will the print be
+    ABOVE X" (strike_type 'greater': KXU3, KXPAYROLLS, KXCPI, KXUSPPI, ...) or
+    "AT LEAST X" ('greater_or_equal': KXISMPMI, KXJOBLESSCLAIMS), live-verified
+    2026-12-06. Either way one strike's "no" holds the in-line print AND the
+    lower one. The read now uses the whole liquid ladder, every strike put in
+    the strict "above" form, to split the outcome three ways around the
+    forecast (one published rounding step = `tick`):
+      p_higher = P(print > forecast)                = S(forecast)
+      p_lower  = P(print < forecast at its precision) = 1 - S(forecast - tick)
+      p_in_line = the rest
+    where S is the ladder's "above" curve, linear between liquid strikes.
+    """
+    strike: float               # the forecast the read was taken against, in the market's unit
     implied_direction: str      # 'higher' | 'lower' | 'in_line'
-    implied_probability: float  # 0.0-1.0, the yes-price midpoint
-    open_interest: float
+    implied_probability: float  # 0.0-1.0, the probability of implied_direction's own outcome
+    open_interest: float        # open interest of the liquid strike nearest the forecast (strict form)
+    p_higher: Optional[float] = None
+    p_in_line: Optional[float] = None
+    p_lower: Optional[float] = None
 
 
 class KalshiFetchError(RuntimeError):
@@ -134,17 +156,69 @@ def _resolve_event_ticker_by_date(series_ticker: str, event_date: dt.date) -> Op
     return None
 
 
-def _read_market_for_event_ticker(event_ticker: str, target_strike: float) -> Optional[KalshiRead]:
+def _strict_strike(market: dict, tick: float) -> Optional[float]:
+    """
+    The market's strike in "print above X" form. Prints move in `tick` steps, so "at least S"
+    (greater_or_equal) is "above S - tick". Any other or missing strike_type is None: the read
+    cannot know which side of the strike its yes price covers, so it refuses rather than guesses.
+    """
+    kind = market.get("strike_type")
+    strike = float(market["floor_strike"])
+    if kind == "greater":
+        return strike
+    if kind == "greater_or_equal":
+        return strike - tick
+    return None
+
+
+def _survival_points(markets: list[dict], tick: float) -> Optional[list[tuple[float, float, float]]]:
+    """
+    (strict strike, P(above), open_interest) for the liquid strikes, ascending, with P(above)
+    forced non-increasing (a crossed quote is noise; the lower neighbour's value wins), same as
+    webapp/tier1_market.survival_points. None when any listed market has an unknown strike_type.
+    """
+    liquid = []
+    for m in markets:
+        strike = _strict_strike(m, tick)
+        if strike is None:
+            print(f"[kalshi_feed] WARNING: strike_type {m.get('strike_type')!r} is not 'greater' or "
+                  f"'greater_or_equal'; refusing the read")
+            return None
+        bid, ask, oi = float(m["yes_bid_dollars"]), float(m["yes_ask_dollars"]), float(m["open_interest_fp"])
+        if oi >= MIN_KALSHI_OPEN_INTEREST and ask > 0 and ask - bid <= MAX_SPREAD + _EPS:
+            liquid.append((strike, (bid + ask) / 2.0, oi))
+    liquid.sort()
+    points: list[tuple[float, float, float]] = []
+    for strike, prob, oi in liquid:
+        points.append((strike, min(prob, points[-1][1]) if points else prob, oi))
+    return points
+
+
+def _survival_at(points: list[tuple[float, float, float]], x: float) -> Optional[float]:
+    """P(print above x), linear between the two liquid strikes around x; None outside the liquid strikes."""
+    if not points or x < points[0][0] - _EPS or x > points[-1][0] + _EPS:
+        return None
+    for (s0, p0, _), (s1, p1, _) in zip(points, points[1:]):
+        if s0 - _EPS <= x <= s1 + _EPS:
+            if abs(s1 - s0) < _EPS:
+                return p0
+            return p0 + (p1 - p0) * (x - s0) / (s1 - s0)
+    return points[0][1]  # a single liquid strike sitting exactly on x
+
+
+def _read_market_for_event_ticker(event_ticker: str, target_strike: float, tick: float) -> Optional[KalshiRead]:
     """
     Shared tail of get_market_read()/get_market_read_by_date(): given an
-    already-resolved event_ticker, fetches its markets, finds the strike
-    closest to target_strike, reads that market's yes_bid/yes_ask midpoint
-    and open_interest. Returns None — never fabricated — if the market
-    list is empty or the request fails for any reason.
-
-    Tie-break: when target_strike is exactly equidistant between two
-    strikes, the LOWER strike wins, deterministically.
+    already-resolved event_ticker, fetches its markets and splits the
+    outcome three ways around the forecast (`target_strike`, one published
+    step `tick`) from the whole liquid ladder (see KalshiRead). Returns
+    None, never fabricated, when the market list is empty, the forecast is
+    on a different scale from the strikes, or the liquid strikes do not
+    reach both forecast - tick and forecast (no interpolation past the
+    ladder's ends).
     """
+    if not tick or tick <= 0:
+        raise ValueError(f"tick must be a positive rounding step, got {tick!r}")
     resp = requests.get(
         f"{KALSHI_BASE_URL}/markets",
         params={"event_ticker": event_ticker, "status": "open"},
@@ -159,15 +233,9 @@ def _read_market_for_event_ticker(event_ticker: str, target_strike: float) -> Op
     # forecast string, e.g. 175000.0 for "175K") falls way outside the
     # range of floor_strike values Kalshi actually lists, the forecast
     # and the market are almost certainly on different scales (e.g.
-    # thousands vs raw units). Without this, nearest-strike selection
-    # would silently pick the most extreme strike every time, producing
-    # a saturated (near-0/near-1) 'lower'/'higher' call at this
-    # system's highest trust weight — a confidently WRONG signal
-    # instead of an absent one. Tolerance: the strike range extended by
-    # 50% of its own span on either side — generous enough not to
-    # false-positive on a real forecast landing near either edge of a
-    # normal strike ladder, tight enough to catch an actual
-    # order-of-magnitude scale mismatch.
+    # thousands vs raw units): an absent signal, not a confidently wrong
+    # one. Tolerance: the listed strike range extended by 50% of its own
+    # span on either side.
     floor_strikes = [float(m["floor_strike"]) for m in markets]
     strike_min, strike_max = min(floor_strikes), max(floor_strikes)
     span = strike_max - strike_min
@@ -180,40 +248,46 @@ def _read_market_for_event_ticker(event_ticker: str, target_strike: float) -> Op
         )
         return None
 
-    nearest = min(
-        markets,
-        key=lambda m: (round(abs(float(m["floor_strike"]) - target_strike), 10), float(m["floor_strike"])),
-    )
-    open_interest = float(nearest["open_interest_fp"])
-    if open_interest < MIN_KALSHI_OPEN_INTEREST:
-        # Liquidity gate: an illiquid, easily-skewed strike contributes
-        # nothing rather than a diluted nudge — same "absent, not
-        # fabricated" contract every other failure mode here uses.
+    points = _survival_points(markets, tick)
+    if points is None:
+        return None
+    above_forecast = _survival_at(points, target_strike)
+    at_or_above_forecast = _survival_at(points, target_strike - tick)
+    if above_forecast is None or at_or_above_forecast is None:
+        # Liquidity gate and ladder-edge gate: no liquid strikes on both sides of the
+        # in-line band means no honest three-way split, so no read rather than a guess.
+        print(f"[kalshi_feed] NOTE: {event_ticker} liquid strikes do not span "
+              f"[{target_strike - tick:g}, {target_strike:g}]; no read")
         return None
 
-    yes_bid = float(nearest["yes_bid_dollars"])
-    yes_ask = float(nearest["yes_ask_dollars"])
-    midpoint = (yes_bid + yes_ask) / 2.0
-
-    if midpoint > HIGHER_THRESHOLD:
-        direction = "higher"
-    elif midpoint < LOWER_THRESHOLD:
-        direction = "lower"
+    p_higher = above_forecast
+    p_lower = 1.0 - at_or_above_forecast
+    p_in_line = max(0.0, 1.0 - p_higher - p_lower)
+    if p_higher > SIDE_THRESHOLD:
+        direction, probability = "higher", p_higher
+    elif p_lower > SIDE_THRESHOLD:
+        direction, probability = "lower", p_lower
     else:
-        direction = "in_line"
+        direction, probability = "in_line", p_in_line
 
+    nearest = min(points, key=lambda pt: (round(abs(pt[0] - target_strike), 10), pt[0]))
     return KalshiRead(
-        strike=float(nearest["floor_strike"]),
+        strike=target_strike,
         implied_direction=direction,
-        implied_probability=midpoint,
-        open_interest=open_interest,
+        implied_probability=probability,
+        open_interest=nearest[2],
+        p_higher=p_higher,
+        p_in_line=p_in_line,
+        p_lower=p_lower,
     )
 
 
-def get_market_read(series_ticker: str, event_month: dt.date, target_strike: float) -> Optional[KalshiRead]:
+def get_market_read(series_ticker: str, event_month: dt.date, target_strike: float,
+                    tick: float) -> Optional[KalshiRead]:
     """
     Fetches the series' current MONTH-ticketed event (see
-    _resolve_event_ticker()) and reads the nearest-strike market. Returns
+    _resolve_event_ticker()) and reads the ladder around the forecast
+    (`tick` = one published rounding step, calendar_feed.tick_of). Returns
     None — never fabricated — if the series/event/market doesn't exist,
     or the request fails for any reason (network error, malformed
     response, unexpected shape).
@@ -222,13 +296,14 @@ def get_market_read(series_ticker: str, event_month: dt.date, target_strike: flo
         event_ticker = _resolve_event_ticker(series_ticker, event_month)
         if event_ticker is None:
             return None
-        return _read_market_for_event_ticker(event_ticker, target_strike)
+        return _read_market_for_event_ticker(event_ticker, target_strike, tick)
     except Exception as exc:  # noqa: BLE001 — a failed fetch/parse must degrade to None, never crash the caller
         print(f"[kalshi_feed] WARNING: fetch failed for {series_ticker}: {exc}")
         return None
 
 
-def get_market_read_by_date(series_ticker: str, event_date: dt.date, target_strike: float) -> Optional[KalshiRead]:
+def get_market_read_by_date(series_ticker: str, event_date: dt.date, target_strike: float,
+                            tick: float) -> Optional[KalshiRead]:
     """
     R4: same contract as get_market_read(), for the DATE-ticketed series
     (see _resolve_event_ticker_by_date()'s docstring for which ones those
@@ -239,7 +314,7 @@ def get_market_read_by_date(series_ticker: str, event_date: dt.date, target_stri
         event_ticker = _resolve_event_ticker_by_date(series_ticker, event_date)
         if event_ticker is None:
             return None
-        return _read_market_for_event_ticker(event_ticker, target_strike)
+        return _read_market_for_event_ticker(event_ticker, target_strike, tick)
     except Exception as exc:  # noqa: BLE001 — a failed fetch/parse must degrade to None, never crash the caller
         print(f"[kalshi_feed] WARNING: date-ticketed fetch failed for {series_ticker}: {exc}")
         return None

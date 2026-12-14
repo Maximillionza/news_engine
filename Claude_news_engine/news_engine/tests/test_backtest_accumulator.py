@@ -934,6 +934,7 @@ def test_kalshi_read_passed_to_score_bundle_for_numeric_event():
         # release date's month (2026-08-11). See _shift_back_one_month().
         assert args[1] == dt.date(2026, 7, 1), \
             f"expected the release date shifted back one month, got {args[1]}"
+        assert args[2] == 0.1 and abs(args[3] - 0.1) < 1e-12, "forecast 0.1% and its one-step tick 0.1"
 
         conn = store.get_connection(db_path)
         latest = store.get_latest_kalshi_read(conn, "CPI m/m", event.event_time_utc)
@@ -1099,6 +1100,7 @@ def test_read_kalshi_signal_resolves_fomc_via_month_ticker():
         # OWN meeting month, not the data-reference month one month back.
         assert args[1] == event.event_time_utc.date(), \
             f"expected the meeting's own release date, unshifted, got {args[1]}"
+        assert args[3] == accumulator.FED_RATE_STEP == 0.25, "the Fed band is one 25 bp step, not the 0.01 printed precision"
         assert captured_kwargs["kalshi_read"] is fake_read
         assert captured_kwargs["kalshi_direction_override"] == "higher_bullish"
     print("PASS\n")
@@ -1139,6 +1141,7 @@ def test_read_kalshi_signal_resolves_date_ticketed_event():
         args, kwargs = mock_kalshi_by_date.call_args
         assert args[0] == "KXUSRETAIL"
         assert args[1] == event.event_time_utc.date()  # no month-lag for date-ticketed series
+        assert args[2] == 0.3 and abs(args[3] - 0.1) < 1e-12
         assert captured_kwargs["kalshi_read"] is fake_read
         assert captured_kwargs["kalshi_direction_override"] == "higher_bullish"
     print("PASS\n")

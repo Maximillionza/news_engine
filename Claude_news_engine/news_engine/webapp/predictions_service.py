@@ -413,10 +413,15 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
             kalshi_row = kalshi_reads_by_occurrence.get((event["title"], event_time_key))
             kalshi_read = None
             if kalshi_row is not None:
+                # p_* are None on a row written before the 2026-12-06 three-way read; the card
+                # words such a row as an older single-strike read, never with the new wording.
                 kalshi_read = {
                     "implied_direction": kalshi_row.implied_direction,
                     "implied_probability": kalshi_row.implied_probability,
                     "open_interest": kalshi_row.open_interest,
+                    "p_higher": kalshi_row.p_higher,
+                    "p_in_line": kalshi_row.p_in_line,
+                    "p_lower": kalshi_row.p_lower,
                 }
 
             # tier1_by_occurrence was fetched in bulk above (with its own

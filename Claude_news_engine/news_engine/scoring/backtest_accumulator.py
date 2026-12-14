@@ -68,6 +68,7 @@ from config.settings import (
 from data_layer.calendar_feed import (
     EconomicEvent, fetch_calendar, filter_relevant_events, events_in_pre_window,
     _parse_numeric,
+    tick_of,
 )
 from data_layer.event_context import build_event_news_bundle
 from data_layer.rss_sources import build_all_preview_sources
@@ -381,6 +382,11 @@ def _shift_back_one_month(d: dt.date) -> dt.date:
     return d.replace(month=d.month - 1, day=1)
 
 
+# Fed funds target moves in 25 bp steps: the in-line band of a KXFED read is one step wide,
+# not the forecast's printed precision ("3.75%" would otherwise give a 0.01 band).
+FED_RATE_STEP = 0.25
+
+
 def _read_kalshi_signal(event: EconomicEvent) -> tuple[Optional[KalshiRead], Optional[str]]:
     """
     Looks up event.title in three mutually-exclusive dicts, in order:
@@ -425,9 +431,12 @@ def _read_kalshi_signal(event: EconomicEvent) -> tuple[Optional[KalshiRead], Opt
         # data/reference month, one month BEHIND the Forex Factory release
         # date, so the raw release date must be shifted back before it's
         # used to build the expected ticker suffix.
+        tick = tick_of(event.forecast)
+        if tick is None:
+            return None, None
         event_month = _shift_back_one_month(event.event_time_utc.date())
         try:
-            read = get_market_read(month_series_ticker, event_month, target_strike)
+            read = get_market_read(month_series_ticker, event_month, target_strike, tick)
         except Exception as exc:  # noqa: BLE001 — a failed Kalshi fetch must not crash the accumulator cycle
             print(f"[backtest_accumulator] WARNING: Kalshi fetch failed for {event.title}: {exc}")
             return None, None
@@ -441,10 +450,11 @@ def _read_kalshi_signal(event: EconomicEvent) -> tuple[Optional[KalshiRead], Opt
         if surprise_direction_value is None:
             return None, None
         target_strike = _parse_numeric(event.forecast)
-        if target_strike is None:
+        tick = tick_of(event.forecast)
+        if target_strike is None or tick is None:
             return None, None
         try:
-            read = get_market_read_by_date(date_series_ticker, event.event_time_utc.date(), target_strike)
+            read = get_market_read_by_date(date_series_ticker, event.event_time_utc.date(), target_strike, tick)
         except Exception as exc:  # noqa: BLE001 — a failed Kalshi fetch must not crash the accumulator cycle
             print(f"[backtest_accumulator] WARNING: Kalshi date-ticketed fetch failed for {event.title}: {exc}")
             return None, None
@@ -464,7 +474,8 @@ def _read_kalshi_signal(event: EconomicEvent) -> tuple[Optional[KalshiRead], Opt
         if target_strike is None:
             return None, None
         try:
-            read = get_market_read(rate_series_ticker, event.event_time_utc.date(), target_strike)
+            # Rates move in 25 bp steps, so "below the forecast" means at least one step lower.
+            read = get_market_read(rate_series_ticker, event.event_time_utc.date(), target_strike, FED_RATE_STEP)
         except Exception as exc:  # noqa: BLE001 — a failed Kalshi fetch must not crash the accumulator cycle
             print(f"[backtest_accumulator] WARNING: Kalshi fetch failed for {event.title}: {exc}")
             return None, None
