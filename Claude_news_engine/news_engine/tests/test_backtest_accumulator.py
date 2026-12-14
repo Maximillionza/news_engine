@@ -1177,12 +1177,13 @@ def test_score_and_record_event_passes_cot_positioning_through_to_score_bundle()
          patch.object(accumulator, "score_print_direction", return_value=None), \
          patch.object(accumulator, "_read_trend_signal", return_value=None), \
          patch.object(accumulator, "_read_kalshi_signal", return_value=(None, None)), \
-         patch.object(accumulator, "get_latest_prediction", return_value=None), \
+         patch.object(accumulator, "get_latest_prediction_for_occurrence", return_value=None), \
          patch.object(accumulator, "score_bundle", return_value=_fake_result()) as mock_score_bundle, \
          patch.object(accumulator, "_is_material_change", return_value=False):
         accumulator.score_and_record_event(
             conn=MagicMock(), event=event, all_events=[event], instruments=["XAUUSD"],
             sources=[], cot_positioning=sentinel_cot,
+            now=event.event_time_utc - dt.timedelta(hours=1),  # pre-release (2026-12-15 hindsight guard)
         )
 
     assert mock_score_bundle.call_args.kwargs["cot_positioning"] is sentinel_cot
@@ -1198,12 +1199,13 @@ def test_score_and_record_event_skips_fx_cross_instruments_without_calling_score
          patch.object(accumulator, "score_print_direction", return_value=None), \
          patch.object(accumulator, "_read_trend_signal", return_value=None), \
          patch.object(accumulator, "_read_kalshi_signal", return_value=(None, None)), \
-         patch.object(accumulator, "get_latest_prediction", return_value=None), \
+         patch.object(accumulator, "get_latest_prediction_for_occurrence", return_value=None), \
          patch.object(accumulator, "score_bundle", return_value=_fake_result()) as mock_score_bundle, \
          patch.object(accumulator, "_is_material_change", return_value=False):
         results = accumulator.score_and_record_event(
             conn=MagicMock(), event=event, all_events=[event],
             instruments=["GBPAUD", "XAUUSD"], sources=[],
+            now=event.event_time_utc - dt.timedelta(hours=1),  # pre-release (2026-12-15 hindsight guard)
         )
 
     mock_score_bundle.assert_called_once()  # only for XAUUSD, never for GBPAUD
@@ -1702,8 +1704,108 @@ def test_budget_log_stays_quiet_when_the_cap_alone_sets_the_sleep():
     print("PASS\n")
 
 
+# --- Hindsight guard (2026-12-15): nothing is scored at or after the release, and
+# each occurrence's stickiness seed / change check uses only its own rows. ---
+
+def _ppi_event(event_time, title="PPI m/m"):
+    return EconomicEvent(title=title, country="USD", impact="High", event_time_utc=event_time,
+                         forecast="0.2%", previous="0.3%")
+
+
+def _score_with_all_writers(conn, event, now, score_bundle_mock):
+    """score_and_record_event with every writer armed: print call, Kalshi read and per-instrument scoring."""
+    kalshi = MagicMock(strike=0.2, implied_direction="higher", implied_probability=0.6, open_interest=100.0,
+                       p_higher=None, p_in_line=None, p_lower=None)
+    with patch.object(accumulator, "build_event_news_bundle", return_value=_bundle(event, [], now)) as mock_fetch, \
+         patch.object(accumulator, "_read_precursor_events", return_value=[]), \
+         patch.object(accumulator, "score_print_direction",
+                      return_value=accumulator_print_direction.PrintCall("higher", 0.6, 3)), \
+         patch.object(accumulator, "_read_trend_signal", return_value=None), \
+         patch.object(accumulator, "_read_kalshi_signal", return_value=(kalshi, None)), \
+         patch.object(accumulator, "score_bundle", score_bundle_mock):
+        results = accumulator.score_and_record_event(conn, event, [event], ["XAUUSD"], [], now=now)
+    return results, mock_fetch
+
+
+def _row_count(conn, table):
+    return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def test_nothing_is_scored_or_written_at_or_after_the_release():
+    print("=== accumulator: hindsight -- at the release and after it, no fetch and no prediction/print/Kalshi/evidence/check row ===")
+    event_time = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    for now in (event_time, event_time + dt.timedelta(minutes=10)):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = store.get_connection(Path(tmp) / "test.db")
+            mock_score = MagicMock(return_value=_fake_result())
+            results, mock_fetch = _score_with_all_writers(conn, _ppi_event(event_time), now, mock_score)
+            assert results == {}
+            mock_fetch.assert_not_called()
+            mock_score.assert_not_called()
+            for table in ("predictions", "print_predictions", "kalshi_reads", "prediction_article_contributions", "check_log"):
+                assert _row_count(conn, table) == 0, f"{table} written at now={now.isoformat()}"
+            conn.close()
+    print("PASS\n")
+
+
+def test_one_second_before_the_release_still_scores_and_records():
+    print("=== accumulator: hindsight -- the cut-off is strict: a read one second before the release is still recorded ===")
+    event_time = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        results, _ = _score_with_all_writers(conn, _ppi_event(event_time), event_time - dt.timedelta(seconds=1),
+                                             MagicMock(return_value=_fake_result()))
+        assert "XAUUSD" in results
+        assert store.count_predictions(conn, "PPI m/m", "XAUUSD", event_time) == 1
+        assert _row_count(conn, "print_predictions") == 1 and _row_count(conn, "kalshi_reads") == 1
+        conn.close()
+    print("PASS\n")
+
+
+def test_prior_occurrence_row_does_not_suppress_or_seed_the_next_occurrence():
+    print("=== accumulator: hindsight -- last month's (post-release) row neither suppresses this month's first read nor seeds its stickiness (Core PPI m/m 2026-12-15) ===")
+    november = dt.datetime(2026, 11, 13, 13, 30, tzinfo=UTC_TZ)
+    december = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        # Same direction, probability and article count as the new read -- under the old
+        # title-wide lookup this was "unchanged, not recorded".
+        same = _fake_result(probability=0.6, direction=Direction.BULLISH)
+        store.record_prediction(conn, "Core PPI m/m", "XAUUSD", november, same.probability, "bullish",
+                                same.confidence, same.article_count, False,
+                                scored_at_utc=november + dt.timedelta(minutes=21))
+        mock_score = MagicMock(return_value=same)
+        _score_with_all_writers(conn, _ppi_event(december, "Core PPI m/m"), december - dt.timedelta(hours=20), mock_score)
+
+        assert mock_score.call_args.kwargs["current_direction"] is None, \
+            "the first read of an occurrence uses the plain threshold, not last month's direction"
+        assert store.count_predictions(conn, "Core PPI m/m", "XAUUSD", december) == 1, \
+            "this occurrence's first read must be recorded"
+        conn.close()
+    print("PASS\n")
+
+
+def test_stickiness_seed_comes_from_this_occurrences_own_latest_row():
+    print("=== accumulator: within one occurrence the seed and change check still use its latest row ===")
+    december = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        store.record_prediction(conn, "PPI m/m", "XAUUSD", december, 0.3, "bearish", 0.5, 5, False,
+                                scored_at_utc=december - dt.timedelta(hours=30))
+        mock_score = MagicMock(return_value=_fake_result(probability=0.32, direction=Direction.BEARISH))
+        _score_with_all_writers(conn, _ppi_event(december), december - dt.timedelta(hours=20), mock_score)
+        assert mock_score.call_args.kwargs["current_direction"] == "bearish"
+        assert store.count_predictions(conn, "PPI m/m", "XAUUSD", december) == 1, "unchanged -> not recorded"
+        conn.close()
+    print("PASS\n")
+
+
 if __name__ == "__main__":
     test_score_and_record_event_skips_fx_cross_instruments_without_calling_score_bundle()
+    test_nothing_is_scored_or_written_at_or_after_the_release()
+    test_one_second_before_the_release_still_scores_and_records()
+    test_prior_occurrence_row_does_not_suppress_or_seed_the_next_occurrence()
+    test_stickiness_seed_comes_from_this_occurrences_own_latest_row()
     test_interval_far_when_nothing_active()
     test_interval_hourly_once_within_pre_event_window()
     test_interval_tighter_day_of_event()

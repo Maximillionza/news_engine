@@ -27,7 +27,7 @@ from webapp.trend import summarize_trend
 from webapp.history import build_print_call_history, compute_history_stats, STATS_LOOKBACK_LIMIT
 from webapp.symbols import classify_symbol, UnrecognizedSymbolError
 from scoring.backtest_store import (
-    get_connection as get_backtest_connection, get_latest_two_predictions,
+    get_connection as get_backtest_connection, get_pre_release_prediction_for_occurrence,
     get_pre_release_print_prediction, get_latest_kalshi_read, get_pre_release_prediction_history,
     # Aliased — webapp/app.py already has its own route handler FUNCTION
     # named get_prediction_history() (the essence-only one, further down
@@ -264,9 +264,12 @@ def get_calendar_for_date(date_str: str):
 
             # Same accumulator read as /api/predictions (Task 7's pattern)
             # — a real, independently-made article-based call, not derived
-            # from the essence-only score above.
-            accumulator_runs = get_latest_two_predictions(backtest_conn, event["title"], ticker)
-            accumulator_prediction = accumulator_runs[0] if accumulator_runs else None
+            # from the essence-only score above. 2026-12-15: this occurrence's
+            # last pre-release row only (was title-wide, newest row, so it
+            # showed last month's or a post-release call); None when none.
+            accumulator_prediction = get_pre_release_prediction_for_occurrence(
+                backtest_conn, event["title"], ticker, event_time,
+            )
             article_prediction = None
             if accumulator_prediction is not None:
                 article_prediction = {
@@ -338,7 +341,7 @@ def get_article_prediction_history_route(symbol: str):
     With event_time_utc (the History tab's "why" panel) the progression is that
     one occurrence's pre-release snapshots only, so the panel explains the call
     the row shows and grades. Without it (the Dashboard flip card) it is the
-    whole title progression, as before.
+    whole title progression, minus post-release rows (2026-12-15).
     """
     event_title = request.args.get("event_title", "")
     if not event_title:

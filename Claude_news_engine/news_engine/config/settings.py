@@ -266,6 +266,10 @@ POST_EVENT_REFRESH_MINUTES = 15  # how often to refresh sentiment after release,
 # other silently prevented it). Moved here, shared by both, so they can't
 # drift apart again. Untuned starting value, same honesty as every other
 # threshold in this codebase.
+# 2026-12-15: the grace no longer leads to post-release SCORING —
+# score_and_record_event() returns before any fetch or write once now >=
+# event_time_utc (post-release rows were hindsight, and nothing consumed
+# them). The window and the tight polling stay; they are harmless.
 POST_RELEASE_GRACE_MINUTES = 30
 
 # --- Scoring engine config ---

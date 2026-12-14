@@ -594,17 +594,19 @@ def get_final_pre_event_article_contributions(
     conn: sqlite3.Connection, event_title: str, instrument: str, event_time_utc: dt.datetime,
 ) -> list[PredictionArticleContribution]:
     """
-    The evidence behind the LAST prediction of this occurrence scored at or
-    before the release -- evidence is written for every recorded prediction,
-    so "final pre-event" is chosen here at read time (a post-release
-    prediction is never returned). Compared on the isoformat strings the
-    predictions table itself stores. [] when the occurrence has none.
+    The evidence behind the LAST prediction of this occurrence scored
+    strictly before the release -- evidence is written for every recorded
+    prediction, so "final pre-event" is chosen here at read time (a
+    post-release prediction is never returned). 2026-12-15: compared as
+    instants via julianday() with a strict <, matching
+    get_pre_release_prediction_for_occurrence() (was a <= string compare,
+    which let a naive stamp at the release through). [] when none.
     """
-    event_iso = event_time_utc.isoformat()
     row = conn.execute(
         "SELECT id FROM predictions WHERE event_title = ? AND instrument = ? AND event_time_utc = ? "
-        "AND scored_at_utc <= ? ORDER BY scored_at_utc DESC, id DESC LIMIT 1",
-        (event_title, instrument, event_iso, event_iso),
+        "AND julianday(scored_at_utc) < julianday(event_time_utc) "
+        "ORDER BY julianday(scored_at_utc) DESC, id DESC LIMIT 1",
+        (event_title, instrument, event_time_utc.isoformat()),
     ).fetchone()
     if row is None:
         return []
@@ -633,25 +635,45 @@ def count_predictions(
     return row["n"]
 
 
+# Hindsight guard (2026-12-15): the id of the last prediction row of `p`'s own
+# occurrence that counts as a prediction — scored strictly before the release
+# (compared as instants via julianday(), naive and "+00:00" stamps differ
+# textually), or for source='seeded' at/before it, since
+# scripts/seed_historical_data.py stamps seeded rows exactly at event_time
+# (owner ruling: the report and outcome queue keep treating them as before).
+# Correlated on the outer alias `p`; embedded by get_all_confirmed_cases()
+# and get_predictions_awaiting_outcome().
+_LAST_PRE_RELEASE_PREDICTION_ID_SQL = """
+    SELECT p2.id FROM predictions p2
+    WHERE p2.event_title = p.event_title AND p2.instrument = p.instrument
+      AND p2.event_time_utc = p.event_time_utc
+      AND (julianday(p2.scored_at_utc) < julianday(p2.event_time_utc)
+           OR (p2.source = 'seeded' AND julianday(p2.scored_at_utc) <= julianday(p2.event_time_utc)))
+    ORDER BY julianday(p2.scored_at_utc) DESC, p2.id DESC
+    LIMIT 1
+"""
+
+
 def get_predictions_awaiting_outcome(
     conn: sqlite3.Connection, now: Optional[dt.datetime] = None
 ) -> list[Prediction]:
     """
     Distinct (event_title, instrument, event_time_utc) triples whose
     event has already passed and have no matching row in outcomes yet —
-    the LATEST prediction snapshot per pair is what gets surfaced (not
-    every snapshot, just the final one before the event).
+    the final PRE-RELEASE prediction snapshot per pair is what gets
+    surfaced (not every snapshot, just the call held going into the event).
+
+    Hindsight guard (2026-12-15): picked by _LAST_PRE_RELEASE_PREDICTION_ID_SQL,
+    not MAX(scored_at_utc), so the confirm CLI never shows a post-release
+    call. An occurrence with only post-release rows drops out of the queue:
+    nothing reads an outcome without a pre-release prediction (webapp/history.py).
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     rows = conn.execute(
-        """
+        f"""
         SELECT p.* FROM predictions p
         WHERE p.event_time_utc <= ?
-          AND p.scored_at_utc = (
-              SELECT MAX(p2.scored_at_utc) FROM predictions p2
-              WHERE p2.event_title = p.event_title AND p2.instrument = p.instrument
-                AND p2.event_time_utc = p.event_time_utc
-          )
+          AND p.id = ({_LAST_PRE_RELEASE_PREDICTION_ID_SQL})
           AND NOT EXISTS (
               SELECT 1 FROM outcomes o
               WHERE o.event_title = p.event_title AND o.instrument = p.instrument
@@ -712,16 +734,19 @@ def get_latest_two_predictions(
     return predictions
 
 
-def get_latest_two_predictions_bulk(
+def get_pre_release_latest_two_predictions_bulk(
     conn: sqlite3.Connection, event_titles: list[str], instruments: list[str],
-) -> dict[tuple[str, str], list[Prediction]]:
+) -> dict[tuple[str, str, str], list[Prediction]]:
     """
-    Batched version of get_latest_two_predictions() — one query for the
-    whole `event_titles` x `instruments` cross product, instead of
-    webapp/app.py's /api/predictions issuing one query per (event, symbol)
-    pair. Returns a dict keyed by (event_title, instrument); a pair with
-    no rows is simply absent. Same most-recent-first, `id`-breaks-ties
-    ordering as get_latest_two_predictions().
+    Dashboard cards' article call (2026-12-15, replaces
+    get_latest_two_predictions_bulk): one query for the whole `event_titles`
+    x `instruments` cross product, returning per OCCURRENCE the last two rows
+    scored strictly before that occurrence's release, most recent first.
+    Keyed by (event_title, instrument, normalized event_time_utc iso); an
+    occurrence with no pre-release row is absent, so the card shows no call
+    rather than last month's row (Core PPI m/m 2026-12-15 showed the
+    2026-11-13 row) or a post-release one. Same strict julianday() rule as
+    get_pre_release_prediction_for_occurrence().
     """
     if not event_titles or not instruments:
         return {}
@@ -730,13 +755,18 @@ def get_latest_two_predictions_bulk(
     rows = conn.execute(
         f"SELECT * FROM predictions WHERE event_title IN ({title_placeholders}) "
         f"AND instrument IN ({instrument_placeholders}) "
-        "ORDER BY event_title, instrument, scored_at_utc DESC, id DESC",
+        "AND julianday(scored_at_utc) < julianday(event_time_utc) "
+        "ORDER BY event_title, instrument, event_time_utc, julianday(scored_at_utc) DESC, id DESC",
         (*event_titles, *instruments),
     ).fetchall()
-    grouped: dict[tuple[str, str], list[Prediction]] = {}
+    grouped: dict[tuple[str, str, str], list[Prediction]] = {}
     for row in rows:
         prediction = _prediction_from_row(dict(row))
-        bucket = grouped.setdefault((prediction.event_title, prediction.instrument), [])
+        key = (
+            prediction.event_title, prediction.instrument,
+            dt.datetime.fromisoformat(prediction.event_time_utc).isoformat(),  # normalized, see get_latest_print_predictions_bulk()
+        )
+        bucket = grouped.setdefault(key, [])
         if len(bucket) < 2:
             bucket.append(prediction)
     return grouped
@@ -752,13 +782,16 @@ def get_latest_print_predictions_bulk(
     time — see get_latest_print_prediction()'s own docstring) instead of
     one query per occurrence. Returns a dict keyed by
     (event_title, event_time_utc); an occurrence with no row is absent.
+    Hindsight guard (2026-12-15): only rows scored strictly before the
+    release, same rule as get_pre_release_print_prediction().
     """
     if not event_titles:
         return {}
     placeholders = ",".join("?" for _ in event_titles)
     rows = conn.execute(
         f"SELECT * FROM print_predictions WHERE event_title IN ({placeholders}) "
-        "ORDER BY event_title, event_time_utc, scored_at_utc DESC, id DESC",
+        "AND julianday(scored_at_utc) < julianday(event_time_utc) "
+        "ORDER BY event_title, event_time_utc, julianday(scored_at_utc) DESC, id DESC",
         event_titles,
     ).fetchall()
     latest: dict[tuple[str, str], PrintPrediction] = {}
@@ -784,13 +817,17 @@ def get_latest_print_predictions_bulk(
 def get_latest_kalshi_reads_bulk(
     conn: sqlite3.Connection, event_titles: list[str],
 ) -> dict[tuple[str, str], KalshiReadRecord]:
-    """Batched version of get_latest_kalshi_read() — same approach and occurrence-keying as get_latest_print_predictions_bulk()."""
+    """
+    Batched version of get_latest_kalshi_read() — same approach, occurrence-keying
+    and (2026-12-15) strict pre-release as-of bound as get_latest_print_predictions_bulk().
+    """
     if not event_titles:
         return {}
     placeholders = ",".join("?" for _ in event_titles)
     rows = conn.execute(
         f"SELECT * FROM kalshi_reads WHERE event_title IN ({placeholders}) "
-        "ORDER BY event_title, event_time_utc, read_at_utc DESC, id DESC",
+        "AND julianday(read_at_utc) < julianday(event_time_utc) "
+        "ORDER BY event_title, event_time_utc, julianday(read_at_utc) DESC, id DESC",
         event_titles,
     ).fetchall()
     latest: dict[tuple[str, str], KalshiReadRecord] = {}
@@ -865,10 +902,15 @@ def get_prediction_history(
     dashboard's diff strip), this is the full timeline a user can inspect
     to see how a call evolved — e.g. "51% indecisive -> 52% Sell" plus
     whatever came before or after.
+
+    Hindsight guard (2026-12-15): each row is kept only if scored strictly
+    before its OWN occurrence's release — still title-wide, minus the
+    post-release rows.
     """
     rows = conn.execute(
         "SELECT * FROM predictions WHERE event_title = ? AND instrument = ? "
-        "ORDER BY scored_at_utc DESC, id DESC LIMIT ?",
+        "AND julianday(scored_at_utc) < julianday(event_time_utc) "
+        "ORDER BY julianday(scored_at_utc) DESC, id DESC LIMIT ?",
         (event_title, instrument, limit),
     ).fetchall()
     return [Prediction(**dict(row)) for row in rows]
@@ -995,23 +1037,25 @@ def get_last_check_utc(conn: sqlite3.Connection) -> Optional[dt.datetime]:
 
 def get_all_confirmed_cases(conn: sqlite3.Connection) -> list[tuple[Prediction, Outcome]]:
     """
-    Joins each (event, instrument) pair's LATEST prediction snapshot with
-    its confirmed outcome, for reporting. Pairs with no confirmed outcome
-    yet are excluded — never fabricate a result.
+    Joins each (event, instrument) pair's last PRE-RELEASE prediction
+    snapshot with its confirmed outcome, for reporting. Pairs with no
+    confirmed outcome yet are excluded — never fabricate a result.
+
+    Hindsight guard (2026-12-15): this used to join MAX(scored_at_utc), which
+    graded a row written after the print (Core CPI y/y 2026-10-14: bullish
+    call, bearish hindsight row, bearish outcome -> graded "correct"). The
+    pick is now _LAST_PRE_RELEASE_PREDICTION_ID_SQL; an outcome whose
+    occurrence has no pre-release row is left out — it was never a prediction.
     """
     rows = conn.execute(
-        """
+        f"""
         SELECT p.*, o.actual_direction, o.actual_move_note, o.confirmed_at_utc,
                o.id AS outcome_id, o.source AS outcome_source
         FROM outcomes o
         JOIN predictions p ON p.event_title = o.event_title
                            AND p.instrument = o.instrument
                            AND p.event_time_utc = o.event_time_utc
-        WHERE p.scored_at_utc = (
-            SELECT MAX(p2.scored_at_utc) FROM predictions p2
-            WHERE p2.event_title = p.event_title AND p2.instrument = p.instrument
-              AND p2.event_time_utc = p.event_time_utc
-        )
+        WHERE p.id = ({_LAST_PRE_RELEASE_PREDICTION_ID_SQL})
         ORDER BY p.event_time_utc ASC
         """
     ).fetchall()

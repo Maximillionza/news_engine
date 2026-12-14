@@ -112,7 +112,9 @@ def test_record_outcome_rejects_invalid_actual_direction():
         db_path = Path(tmp) / "test.db"
         conn = get_connection(db_path)
         event_time = dt.datetime(2026, 8, 1, 12, 30, tzinfo=dt.timezone.utc)
-        record_prediction(conn, "NFP", "XAUUSD", event_time, 0.7, "bullish", 0.4, 8, False)
+        # Scored before the release (2026-12-15 hindsight guard: a post-release row is never a prediction).
+        record_prediction(conn, "NFP", "XAUUSD", event_time, 0.7, "bullish", 0.4, 8, False,
+                          scored_at_utc=event_time - dt.timedelta(hours=1))
 
         # A capitalization typo — exactly the case the interactive CLI's own
         # lowercase-then-check catches, but nothing stopped a non-CLI caller
@@ -138,7 +140,8 @@ def test_dismissed_prediction_stops_appearing_in_awaiting_outcome():
         conn = get_connection(db_path)
         past_event = dt.datetime(2026, 8, 1, 12, 30, tzinfo=dt.timezone.utc)
         now = dt.datetime(2026, 8, 10, tzinfo=dt.timezone.utc)
-        record_prediction(conn, "CPI m/m", "XAUUSD", past_event, 0.7, "bullish", 0.4, 8, False)
+        record_prediction(conn, "CPI m/m", "XAUUSD", past_event, 0.7, "bullish", 0.4, 8, False,
+                          scored_at_utc=past_event - dt.timedelta(hours=1))  # pre-release, see the 2026-12-15 hindsight guard
 
         awaiting = get_predictions_awaiting_outcome(conn, now=now)
         assert len(awaiting) == 1, "prediction should be awaiting an outcome before any dismissal"
@@ -166,7 +169,8 @@ def test_dismissing_an_already_confirmed_pair_is_rejected():
         db_path = Path(tmp) / "test.db"
         conn = get_connection(db_path)
         event_time = dt.datetime(2026, 8, 1, 12, 30, tzinfo=dt.timezone.utc)
-        record_prediction(conn, "CPI m/m", "XAUUSD", event_time, 0.7, "bullish", 0.4, 8, False)
+        record_prediction(conn, "CPI m/m", "XAUUSD", event_time, 0.7, "bullish", 0.4, 8, False,
+                          scored_at_utc=event_time - dt.timedelta(hours=1))  # pre-release, see the 2026-12-15 hindsight guard
         record_outcome(conn, "CPI m/m", "XAUUSD", event_time, "bullish", "confirmed real move")
 
         try:
@@ -1316,6 +1320,149 @@ def test_pre_release_prediction_history_is_one_occurrence_most_recent_first():
     print("PASS\n")
 
 
+# --- Hindsight guard (2026-12-15): a news prediction for an occurrence exists only if
+# it was scored strictly before the release. Every reader below returns the last such
+# row for that exact occurrence, or nothing -- never a post-release (hindsight) row. ---
+
+_NOV = dt.datetime(2026, 11, 13, 13, 30, tzinfo=UTC_TZ)
+_DEC = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+
+
+def _at(event_time, minutes):
+    return event_time + dt.timedelta(minutes=minutes)
+
+
+def test_pre_release_latest_two_bulk_is_occurrence_keyed_and_drops_hindsight():
+    print("=== backtest_store: hindsight -- pre-release bulk read keys by occurrence and never returns a post-release row ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = get_connection(Path(tmp) / "t.db")
+        # Core PPI: only last month's rows exist, the newest of them post-release.
+        record_prediction(conn, "Core PPI m/m", "XAUUSD", _NOV, 0.55, "bullish", 0.3, 4, False, scored_at_utc=_at(_NOV, -1440))
+        record_prediction(conn, "Core PPI m/m", "XAUUSD", _NOV, 0.50, "neutral", 0.1, 3, False, scored_at_utc=_at(_NOV, -40))
+        record_prediction(conn, "Core PPI m/m", "XAUUSD", _NOV, 0.60, "bullish", 0.2, 0, False, scored_at_utc=_at(_NOV, 21))
+        # PPI: this month, a naive row stamped exactly at the release (a string compare
+        # would call it "earlier" than the +00:00 event time) and one a second before.
+        naive_release = _DEC.replace(tzinfo=None)
+        record_prediction(conn, "PPI m/m", "XAUUSD", _DEC, 0.40, "bearish", 0.3, 6, False,
+                          scored_at_utc=naive_release - dt.timedelta(seconds=1))
+        record_prediction(conn, "PPI m/m", "XAUUSD", _DEC, 0.70, "bullish", 0.3, 6, False, scored_at_utc=naive_release)
+
+        bulk = store.get_pre_release_latest_two_predictions_bulk(conn, ["Core PPI m/m", "PPI m/m"], ["XAUUSD"])
+
+        assert ("Core PPI m/m", "XAUUSD", _DEC.isoformat()) not in bulk, "last month's row must never stand in for this month"
+        nov = bulk[("Core PPI m/m", "XAUUSD", _NOV.isoformat())]
+        assert [p.direction for p in nov] == ["neutral", "bullish"], "the post-release bullish row must be dropped"
+        assert [p.probability for p in nov] == [0.50, 0.55]
+        dec = bulk[("PPI m/m", "XAUUSD", _DEC.isoformat())]
+        assert [p.direction for p in dec] == ["bearish"], "a row stamped exactly at the release is hindsight, naive or not"
+        assert store.get_pre_release_latest_two_predictions_bulk(conn, [], ["XAUUSD"]) == {}
+        conn.close()
+    print("PASS\n")
+
+
+def test_print_predictions_bulk_drops_post_release_row():
+    print("=== backtest_store: hindsight -- the print-call bulk read ignores a row scored after the release ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = get_connection(Path(tmp) / "t.db")
+        store.record_print_prediction_if_changed(conn, "Core PCE Price Index m/m", _NOV, PrintCall("higher", 0.6, 5), now=_at(_NOV, -60))
+        store.record_print_prediction_if_changed(conn, "Core PCE Price Index m/m", _NOV, PrintCall("lower", 0.6, 5), now=_at(_NOV, 90))
+        bulk = store.get_latest_print_predictions_bulk(conn, ["Core PCE Price Index m/m"])
+        assert bulk[("Core PCE Price Index m/m", _NOV.isoformat())].predicted_vs_forecast == "higher"
+
+        store.record_print_prediction_if_changed(conn, "Retail Sales m/m", _NOV, PrintCall("lower", 0.6, 5), now=_at(_NOV, 0))
+        assert store.get_latest_print_predictions_bulk(conn, ["Retail Sales m/m"]) == {}, "post-release only -> no call"
+        conn.close()
+    print("PASS\n")
+
+
+def test_kalshi_reads_bulk_drops_post_release_row():
+    print("=== backtest_store: hindsight -- the Kalshi bulk read ignores a read taken after the release ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = get_connection(Path(tmp) / "t.db")
+        before = _FakeKalshiRead(strike=0.2, implied_direction="higher", implied_probability=0.6, open_interest=100.0)
+        after = _FakeKalshiRead(strike=0.2, implied_direction="lower", implied_probability=0.9, open_interest=100.0)
+        store.record_kalshi_read_if_changed(conn, "PPI m/m", _NOV, before, now=_at(_NOV, -30))
+        store.record_kalshi_read_if_changed(conn, "PPI m/m", _NOV, after, now=_at(_NOV, 5))
+        bulk = store.get_latest_kalshi_reads_bulk(conn, ["PPI m/m"])
+        assert bulk[("PPI m/m", _NOV.isoformat())].implied_direction == "higher"
+        conn.close()
+    print("PASS\n")
+
+
+def test_prediction_history_drops_post_release_rows_of_every_occurrence():
+    print("=== backtest_store: hindsight -- the title-wide progression keeps every occurrence's pre-release rows, no post-release ones ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = get_connection(Path(tmp) / "t.db")
+        record_prediction(conn, "PPI m/m", "XAUUSD", _NOV, 0.50, "neutral", 0.1, 3, False, scored_at_utc=_at(_NOV, -40))
+        record_prediction(conn, "PPI m/m", "XAUUSD", _NOV, 0.60, "bullish", 0.2, 0, False, scored_at_utc=_at(_NOV, 21))
+        record_prediction(conn, "PPI m/m", "XAUUSD", _DEC, 0.70, "bullish", 0.3, 2, False, scored_at_utc=_at(_DEC, -2000))
+        record_prediction(conn, "PPI m/m", "XAUUSD", _DEC, 0.30, "bearish", 0.3, 2, False, scored_at_utc=_at(_DEC, 10))
+        history = get_prediction_history(conn, "PPI m/m", "XAUUSD")
+        assert [(p.event_time_utc, p.probability) for p in history] == [
+            (_DEC.isoformat(), 0.70), (_NOV.isoformat(), 0.50),
+        ]
+        conn.close()
+    print("PASS\n")
+
+
+def test_confirmed_cases_grade_the_pre_release_call_not_hindsight():
+    print("=== backtest_store: hindsight -- the report grades the last pre-release call; post-only occurrences are not graded; seeded rows at the release still count ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = get_connection(Path(tmp) / "t.db")
+        # Pre-release call bullish, a later post-release row bearish, outcome bearish:
+        # graded on the bullish call (wrong), not the hindsight row (right).
+        record_prediction(conn, "Core CPI y/y", "XAUUSD", _NOV, 0.62, "bullish", 0.3, 9, False, scored_at_utc=_at(_NOV, -30))
+        record_prediction(conn, "Core CPI y/y", "XAUUSD", _NOV, 0.35, "bearish", 0.3, 9, False, scored_at_utc=_at(_NOV, 15))
+        record_outcome(conn, "Core CPI y/y", "XAUUSD", _NOV, "bearish", "gold fell")
+        # Only a post-release row: never a prediction, so never graded.
+        record_prediction(conn, "Retail Sales m/m", "XAUUSD", _NOV, 0.60, "bullish", 0.3, 4, False, scored_at_utc=_at(_NOV, 5))
+        record_outcome(conn, "Retail Sales m/m", "XAUUSD", _NOV, "bullish", "gold rose")
+        # Seeded rows are stamped exactly at the release and keep counting (owner ruling).
+        record_prediction(conn, "NFP", "XAUUSD", _NOV, 0.40, "bearish", 0.3, 4, False, scored_at_utc=_NOV, source="seeded")
+        record_outcome(conn, "NFP", "XAUUSD", _NOV, "bearish", "gold fell")
+
+        cases = {p.event_title: (p, o) for p, o in get_all_confirmed_cases(conn)}
+        assert set(cases) == {"Core CPI y/y", "NFP"}
+        assert cases["Core CPI y/y"][0].direction == "bullish"
+        assert cases["NFP"][0].source == "seeded"
+        conn.close()
+    print("PASS\n")
+
+
+def test_awaiting_outcome_surfaces_pre_release_row_and_skips_post_only():
+    print("=== backtest_store: hindsight -- the outcome queue shows the pre-release call, skips post-only occurrences, keeps seeded ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = get_connection(Path(tmp) / "t.db")
+        now = _at(_NOV, 600)
+        record_prediction(conn, "Core CPI y/y", "XAUUSD", _NOV, 0.62, "bullish", 0.3, 9, False, scored_at_utc=_at(_NOV, -30))
+        record_prediction(conn, "Core CPI y/y", "XAUUSD", _NOV, 0.35, "bearish", 0.3, 9, False, scored_at_utc=_at(_NOV, 15))
+        record_prediction(conn, "Retail Sales m/m", "XAUUSD", _NOV, 0.60, "bullish", 0.3, 4, False, scored_at_utc=_at(_NOV, 5))
+        record_prediction(conn, "NFP", "XAUUSD", _NOV, 0.40, "bearish", 0.3, 4, False, scored_at_utc=_NOV, source="seeded")
+
+        awaiting = {p.event_title: p for p in get_predictions_awaiting_outcome(conn, now=now)}
+        assert set(awaiting) == {"Core CPI y/y", "NFP"}
+        assert awaiting["Core CPI y/y"].direction == "bullish"
+        conn.close()
+    print("PASS\n")
+
+
+def test_final_pre_event_evidence_is_strict_and_instant_based():
+    print("=== backtest_store: hindsight -- final pre-event evidence excludes a row stamped exactly at the release, naive or offset ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = get_connection(Path(tmp) / "t.db")
+        naive_release = _NOV.replace(tzinfo=None)
+        before = record_prediction(conn, "CPI m/m", "XAUUSD", _NOV, 0.6, "bullish", 0.5, 2, False,
+                                   scored_at_utc=naive_release - dt.timedelta(minutes=1))
+        at_release = record_prediction(conn, "CPI m/m", "XAUUSD", _NOV, 0.6, "bearish", 0.5, 2, False, scored_at_utc=naive_release)
+        for pid, label in ((before, "before"), (at_release, "at")):
+            row = dict(_evidence_rows()[0], title=f"row-{label}", url=f"https://a.test/{label}")
+            record_prediction_article_contributions(conn, pid, "CPI m/m", _NOV, "XAUUSD", [row])
+        final = get_final_pre_event_article_contributions(conn, "CPI m/m", "XAUUSD", _NOV)
+        assert [r.title for r in final] == ["row-before"]
+        conn.close()
+    print("PASS\n")
+
+
 if __name__ == "__main__":
     test_record_and_count_predictions()
     test_count_predictions_scoped_to_event_occurrence_not_just_title()
@@ -1384,4 +1531,11 @@ if __name__ == "__main__":
     test_record_contributions_idempotent()
     test_final_pre_event_ignores_post_release_prediction()
     test_contribution_row_dataclass_fields()
+    test_pre_release_latest_two_bulk_is_occurrence_keyed_and_drops_hindsight()
+    test_print_predictions_bulk_drops_post_release_row()
+    test_kalshi_reads_bulk_drops_post_release_row()
+    test_prediction_history_drops_post_release_rows_of_every_occurrence()
+    test_confirmed_cases_grade_the_pre_release_call_not_hindsight()
+    test_awaiting_outcome_surfaces_pre_release_row_and_skips_post_only()
+    test_final_pre_event_evidence_is_strict_and_instant_based()
     print("All backtest_store tests passed.")
