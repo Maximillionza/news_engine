@@ -323,6 +323,7 @@ def test_av_daily_cap_blocks_request():
     print("=== AlphaVantageNewsSource: past DAILY_CALL_CAP requests on one UTC date, no request is made ===")
     AlphaVantageNewsSource.reset_shared_state()
     source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    source.fresh_within_s = AlphaVantageNewsSource.FINAL_WINDOW_FRESH_SECONDS  # final-window caller may use the whole cap
     cap = AlphaVantageNewsSource.DAILY_CALL_CAP
     assert cap == 20
     with patch.object(news_feed, "requests") as mock_requests:
@@ -347,6 +348,46 @@ def test_av_daily_cap_blocks_request():
         with patch.object(news_feed, "_utc_now", return_value=day_start + dt.timedelta(days=1, minutes=1)):
             source.fetch("", day_start)
         assert mock_requests.get.call_count == cap + 1
+    print("PASS\n")
+
+
+def test_av_daily_cap_keeps_final_window_reserve():
+    print("=== AlphaVantageNewsSource: ordinary calls stop FINAL_WINDOW_RESERVE short of the cap; final-window calls may use the rest ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    cap = AlphaVantageNewsSource.DAILY_CALL_CAP
+    reserve = AlphaVantageNewsSource.FINAL_WINDOW_RESERVE
+    assert reserve == 5
+    ordinary = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    final = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    final.fresh_within_s = AlphaVantageNewsSource.FINAL_WINDOW_FRESH_SECONDS
+    day_start = dt.datetime(2026, 12, 15, 0, 0, tzinfo=dt.timezone.utc)
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        for i in range(cap - reserve):
+            AlphaVantageNewsSource.reset_cache_only()
+            with patch.object(news_feed, "_utc_now", return_value=day_start + dt.timedelta(minutes=i)):
+                ordinary.fetch("", day_start)
+        assert mock_requests.get.call_count == cap - reserve
+        AlphaVantageNewsSource.reset_cache_only()
+        with patch.object(news_feed, "_utc_now", return_value=day_start + dt.timedelta(hours=12)):
+            try:
+                ordinary.fetch("", day_start)
+                assert False, "an ordinary call must not spend the final-window reserve"
+            except RuntimeError as exc:
+                assert "reserved for final-hour" in str(exc), str(exc)
+        assert mock_requests.get.call_count == cap - reserve
+        for i in range(reserve):
+            AlphaVantageNewsSource.reset_cache_only()
+            with patch.object(news_feed, "_utc_now", return_value=day_start + dt.timedelta(hours=12, minutes=i + 1)):
+                final.fetch("", day_start)
+        assert mock_requests.get.call_count == cap
+        AlphaVantageNewsSource.reset_cache_only()
+        with patch.object(news_feed, "_utc_now", return_value=day_start + dt.timedelta(hours=13)):
+            try:
+                final.fetch("", day_start)
+                assert False, "the hard cap still applies to final-window calls"
+            except RuntimeError as exc:
+                assert "daily cap reached" in str(exc)
     print("PASS\n")
 
 
@@ -392,5 +433,6 @@ if __name__ == "__main__":
     test_av_cache_is_keyed_by_topics()
     test_av_failure_is_remembered_not_retried_per_event()
     test_av_daily_cap_blocks_request()
+    test_av_daily_cap_keeps_final_window_reserve()
     test_av_fresh_within_forces_refetch_in_final_window()
     print("All news_sources tests passed.")

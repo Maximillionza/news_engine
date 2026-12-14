@@ -84,7 +84,10 @@ class AlphaVantageNewsSource:
         older than that is refetched even inside the TTL. The accumulator
         sets FINAL_WINDOW_FRESH_SECONDS while an event is in its final hour.
       - Daily cap: at most DAILY_CALL_CAP real requests per UTC date; past
-        it, fetch() raises without calling Alpha Vantage.
+        it, fetch() raises without calling Alpha Vantage. The last
+        FINAL_WINDOW_RESERVE of those are held for final-hour callers
+        (fresh_within_s set), so the day's hourly refetches cannot use up
+        the calls the pre-release runs need.
     Alpha Vantage answers quota exhaustion, throttling and bad keys with
     HTTP 200 and no "feed" field; fetch() raises on that instead of
     returning [] (fetch_from_all_sources logs it per source). No error
@@ -117,6 +120,7 @@ class AlphaVantageNewsSource:
 
     CACHE_TTL_SECONDS = 3600         # seconds a response (or failure) is reused across events and runs
     DAILY_CALL_CAP = 20              # real requests per UTC date; under the 25/day free quota
+    FINAL_WINDOW_RESERVE = 5         # of DAILY_CALL_CAP, calls only final-hour (fresh_within_s) fetches may spend
     FINAL_WINDOW_FRESH_SECONDS = 900  # fresh_within_s the accumulator sets in an event's final hour
     REQUEST_LIMIT = 1000             # items per request (API max); one call covers more of the 72h window than 50
     # Alpha Vantage's non-data payload keys, in the order reported.
@@ -168,6 +172,12 @@ class AlphaVantageNewsSource:
         if cls._calls_today >= self.DAILY_CALL_CAP:
             raise RuntimeError(
                 f"alpha_vantage_news: daily cap reached ({self.DAILY_CALL_CAP} calls on {today.isoformat()} UTC)"
+            )
+        ordinary_cap = self.DAILY_CALL_CAP - self.FINAL_WINDOW_RESERVE
+        if self.fresh_within_s is None and cls._calls_today >= ordinary_cap:
+            raise RuntimeError(
+                f"alpha_vantage_news: last {self.FINAL_WINDOW_RESERVE} daily calls reserved for final-hour "
+                f"fetches ({ordinary_cap} ordinary calls used on {today.isoformat()} UTC)"
             )
         cls._calls_today += 1
 
