@@ -30,6 +30,7 @@ JOB_NAMES: tuple[str, ...] = (
     "calendar_refresh",
     "actuals_poller",      # ACT: the release-time actuals poller thread (heartbeat only)
     "tier1_research",      # FIX: stamped by `tier1_research.py plan`, the one command every research run makes
+    "tier1_research_done", # 2026-12-15: stamped by `tier1_research.py done`, the research run's last step
 )
 
 _SCHEMA = """

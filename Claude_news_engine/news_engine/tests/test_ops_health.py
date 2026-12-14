@@ -835,3 +835,137 @@ def test_three_long_alerts_keep_daily_notice_under_telegram_limit(c):
     assert len(health.health_notice_text([item], NOW)) < 4096
     stored = [a.message for a in ops_state.active_research_alerts(c.ops, NOW - dt.timedelta(hours=72))]
     assert all(len(m) == 1400 for m in stored)  # the DB keeps the full text
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15: nowcast_live is event-driven (weekly expectation, due amber before a formula release) and the
+# research line notices a run that planned but never finished.
+# ---------------------------------------------------------------------------
+def _live_snapshot(c, title: str, release: dt.datetime, as_of: dt.datetime) -> None:
+    bs.record_nowcast_snapshot(c.bt, title, release, 0.3, as_of, "cleveland", "live")
+
+
+def _unconfirmed_macro(c, title: str, event_date: str) -> None:
+    c.dash.execute(
+        "INSERT INTO macro_calendar (event_title, event_date, estimated_time_utc, time_source, confirmed, "
+        "confirmed_event_time_utc, source, recorded_at_utc, updated_at_utc) VALUES (?,?,?,?,?,?,?,?,?)",
+        (title, event_date, None, "unconfirmed", 0, None, "fred", NOW.isoformat(), NOW.isoformat()))
+    c.dash.commit()
+
+
+def test_nowcast_live_ok_with_weekly_expectation(c):
+    # A quiet week: last snapshot 5 days old, nothing missed, next CPI 10 days out -> ok, and the detail says why.
+    past = NOW - dt.timedelta(days=4)
+    _event(c, "CPI m/m", past.isoformat())
+    _live_snapshot(c, "CPI m/m", past, NOW - dt.timedelta(days=5))
+    _event(c, "Core CPI m/m", (NOW + dt.timedelta(days=10)).isoformat())
+    item = _build(c)["nowcast_live"]
+    assert item.status == "ok"
+    assert item.expected_every_seconds == 604800
+    assert item.detail == "event-driven: next formula release Core CPI m/m 2026-10-30 12:00 SAST"
+
+
+def test_nowcast_live_next_release_falls_back_to_unconfirmed_macro_calendar(c):
+    _unconfirmed_macro(c, "Core PCE Price Index m/m", "2026-10-30")
+    item = _build(c)["nowcast_live"]
+    assert item.status == "ok"
+    assert "next formula release Core PCE Price Index m/m 2026-10-30" in item.detail
+    assert "(unconfirmed date)" in item.detail
+
+
+def test_nowcast_live_ok_detail_when_no_formula_release_is_known(c):
+    item = _build(c)["nowcast_live"]
+    assert item.status == "ok"
+    assert item.detail == "event-driven: no upcoming formula release on the calendar"
+
+
+def test_nowcast_live_amber_when_formula_release_due_within_24h_without_snapshot(c):
+    _event(c, "CPI m/m", (NOW + dt.timedelta(hours=20)).isoformat())
+    item = _build(c)["nowcast_live"]
+    assert item.status == "amber"
+    assert "due within 24h without a live snapshot: CPI m/m" in item.detail
+    assert "next formula release" not in item.detail
+
+
+def test_nowcast_live_amber_not_cleared_by_a_tier1_call(c):
+    # The due check for this line reads tier1_nowcast_snapshots, not tier1_predictions.
+    when = (NOW + dt.timedelta(hours=20)).isoformat()
+    _event(c, "CPI m/m", when)
+    _tier1_call(c, "CPI m/m", when, (NOW - dt.timedelta(hours=1)).isoformat(), source=TIER1_FORMULA_SOURCE)
+    assert _build(c)["nowcast_live"].status == "amber"
+
+
+def test_nowcast_live_ok_when_due_release_has_snapshot(c):
+    release = NOW + dt.timedelta(hours=20)
+    _event(c, "CPI m/m", release.isoformat())
+    _live_snapshot(c, "CPI m/m", release, NOW - dt.timedelta(hours=2))
+    item = _build(c)["nowcast_live"]
+    assert item.status == "ok"
+    assert "next formula release CPI m/m" in item.detail
+
+
+def test_nowcast_live_red_on_missed_release_unchanged(c):
+    _event(c, "CPI m/m", (NOW - dt.timedelta(days=2)).isoformat())
+    item = _build(c)["nowcast_live"]
+    assert item.status == "red"
+    assert item.detail.startswith("missed: CPI m/m")
+
+
+def test_nowcast_live_ignores_non_formula_titles(c):
+    _event(c, "PPI m/m", (NOW + dt.timedelta(hours=20)).isoformat())
+    assert _build(c)["nowcast_live"].status == "ok"
+
+
+def test_missed_release_item_default_due_sql_unchanged_for_research(c):
+    # A live snapshot never counts as a research call; the research line keeps its own wording and 1-day label.
+    release = NOW + dt.timedelta(hours=20)
+    _event(c, "FOMC Statement", release.isoformat())
+    _live_snapshot(c, "FOMC Statement", release, NOW - dt.timedelta(hours=1))
+    item = _build(c)["tier1_research"]
+    assert item.status == "amber"
+    assert "due within 24h without a call: FOMC Statement" in item.detail
+    assert item.expected_every_seconds == 86400
+
+
+def test_nowcast_live_failed_check_reports_weekly_expectation(c):
+    c.dash.close()
+    item = _build(c)["nowcast_live"]
+    assert item.detail.startswith("check failed") and item.expected_every_seconds == 604800
+
+
+def _done_heartbeat(c, age: dt.timedelta) -> None:
+    ops_state.record_job_run(c.ops, "tier1_research_done", NOW - age, 0)
+
+
+def test_tier1_research_amber_when_planned_but_not_done(c):
+    _research_heartbeat(c, dt.timedelta(hours=3))
+    _done_heartbeat(c, dt.timedelta(hours=27))
+    item = _build(c)["tier1_research"]
+    assert item.status == "amber"
+    assert "last run planned at 2026-10-20 09:00 SAST but never finished" in item.detail
+
+
+def test_tier1_research_ok_when_the_run_finished(c):
+    _research_heartbeat(c, dt.timedelta(hours=3))
+    _done_heartbeat(c, dt.timedelta(hours=2, minutes=20))
+    assert _build(c)["tier1_research"].status == "ok"
+
+
+def test_tier1_research_ok_while_a_run_is_still_in_progress(c):
+    _research_heartbeat(c, dt.timedelta(hours=1))           # planned 1 h ago: may still be researching
+    _done_heartbeat(c, dt.timedelta(hours=25))
+    assert _build(c)["tier1_research"].status == "ok"
+
+
+def test_tier1_research_ok_when_done_lags_plan_by_under_2h(c):
+    _research_heartbeat(c, dt.timedelta(hours=3))
+    _done_heartbeat(c, dt.timedelta(hours=4, minutes=30))   # plan only 1.5 h newer: not a dead run
+    assert _build(c)["tier1_research"].status == "ok"
+
+
+def test_tier1_research_no_done_heartbeat_yet_is_not_amber(c):
+    # Deploy day: plan has stamped for weeks, `done` has never run. Absence is unknown, never a failure.
+    _research_heartbeat(c, dt.timedelta(hours=3))
+    item = _build(c)["tier1_research"]
+    assert item.status == "ok"
+    assert "never finished" not in item.detail

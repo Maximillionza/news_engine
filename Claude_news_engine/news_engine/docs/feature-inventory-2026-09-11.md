@@ -276,6 +276,17 @@ Diagnosis: 0 of 1,685 keyword-matched article rows since 2026-10-22 came from Al
 | Final-hour freshness: while any active event is within FINAL_WINDOW_HOURS of its release, the accumulator sets `fresh_within_s=900` on the Alpha Vantage source, so a cache older than 15 minutes is refetched (still within the cap) | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_accumulator.py` (`_set_alpha_vantage_freshness`), `data_layer/news_feed.py` (`fresh_within_s`, `FINAL_WINDOW_FRESH_SECONDS`) |
 | Alpha Vantage requests 1000 items per call (was min(caller limit, 200), i.e. 50) so one call covers more of the 72h window; other sources unchanged | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `data_layer/news_feed.py` (`REQUEST_LIMIT`) |
 
+### 2m. Tier 1 research and live-nowcast health (owner approved 2026-12-15, PPI day)
+
+Diagnosis: the nowcast_live line claimed a daily expectation (86400 s) while live snapshots are event-driven, could never warn before a formula release (only red after a miss), and showed 'ok' at 4.7 days old for the wrong reason. The research line counted `plan`'s heartbeat as success, so a run that planned and then died (2026-11-17/18 domain-filter 400) or hung on a permission prompt looked alive. Deploy steps, allow rule and the SKILL.md lines for the controller: `docs/tier1-research-health-deploy.md` (the SKILL.md source-policy / web-search edit itself is the controller's, outside the repo).
+
+| Feature | Status | Where |
+|---|---|---|
+| nowcast_live is event-driven: expected every 604800 s (weekly), amber from T-24h when a formula release (CPI family, Core PCE) in `event_history` has no live snapshot ("due within 24h without a live snapshot"), red on a miss unchanged; age alone never grades it | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `ops/health.py` (`_nowcast_live_check`, `_missed_release_item` `due_sql` / `due_label` / `expected`, `NOWCAST_LIVE_EXPECTED`) |
+| nowcast_live ok detail names the next formula release ("event-driven: next formula release <title> <SAST>", unconfirmed `macro_calendar` dates marked), so a days-old snapshot reads as intended | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `ops/health.py` (`_next_formula_release`) |
+| `tier1_research.py done`: the research run's last step stamps the `tier1_research_done` heartbeat (ops DB only; exit 1 if the stamp fails) | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`; needs the allow rule and SKILL.md STEP 6 from the deploy note) | `scripts/tier1_research.py` (`_record_done`), `ops/state.py` (`JOB_NAMES`) |
+| tier1_research amber "last run planned at <SAST> but never finished" when the plan heartbeat is more than 2 h newer than the done heartbeat and more than 2 h old; no done heartbeat yet = unknown, never amber (deploy day stays green) | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `ops/health.py` (`_unfinished_research_run`, `TIER1_RESEARCH_UNFINISHED_AFTER`) |
+
 ---
 
 ## 3. Real accuracy, as of this review (not claimed, pulled live from `scoring/backtest_log.db`)

@@ -329,3 +329,34 @@ def test_alert_runs_without_dash_db(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.backtest_store, "get_connection", MagicMock(side_effect=RuntimeError("bt db is gone")))
     assert cli.main(_alert_args(tmp_path, kind="blocked", event="run"), now=NOW) == 0
     assert send.call_args.args[0].startswith("Tier 1 research: RUN BLOCKED - run: ")
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15: `done` stamps the finish heartbeat so health can tell a run that planned then died
+# ---------------------------------------------------------------------------
+def _job_run(tmp_path, job):
+    conn = ops_state.get_connection(tmp_path / "ops.db")
+    try:
+        return ops_state.get_job_runs(conn).get(job)
+    finally:
+        conn.close()
+
+
+def test_done_records_the_finish_heartbeat(tmp_path, capsys):
+    assert cli.main(["done", *_ops(tmp_path)], now=NOW) == 0
+    assert "done recorded" in capsys.readouterr().out
+    run = _job_run(tmp_path, "tier1_research_done")
+    assert run.last_success_utc == NOW and run.last_exit_code == 0
+    assert _job_run(tmp_path, "tier1_research") is None       # the plan heartbeat is untouched
+
+
+def test_done_never_opens_the_data_dbs(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "open_dash_readonly", MagicMock(side_effect=RuntimeError("dash db is gone")))
+    monkeypatch.setattr(cli.backtest_store, "get_connection", MagicMock(side_effect=RuntimeError("bt db is gone")))
+    assert cli.main(["done", *_ops(tmp_path)], now=NOW) == 0
+
+
+def test_done_fails_visibly_when_the_heartbeat_cannot_be_written(tmp_path, capsys):
+    broken = tmp_path / "no_such_dir" / "ops.db"
+    assert cli.main(["done", "--ops-db", str(broken)], now=NOW) == 1
+    assert "ERROR" in capsys.readouterr().err
