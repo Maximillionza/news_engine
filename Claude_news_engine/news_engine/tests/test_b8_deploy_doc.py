@@ -8,10 +8,10 @@ DOC = APP / "docs" / "b8-deploy.md"
 # pointer -> text that must appear on (or within) the cited lines
 EXPECTED = {
     "data_layer/calendar_feed.py:387": 'actual=item.get("actual") or None',
-    "webapp/scheduler.py:205-209": "get_actual_from_fred(",
+    "webapp/scheduler.py:231-235": "get_actual_from_fred(",
     "config/settings.py:153": "FRED_SERIES_ID_BY_EVENT_TITLE",
     # Section 1: the trend-window readers the seed and fills change.
-    "scoring/backtest_accumulator.py:333": "get_event_history(conn, event_title)",
+    "scoring/backtest_accumulator.py:350": "get_event_history(conn, event_title)",
     "webapp/app.py:146": "get_event_history(conn, title)",
     "scoring/probability_engine.py:512": "get_event_history(conn, precursor_title, limit=6)",
 }
@@ -27,7 +27,7 @@ def test_u2_file_line_pointers_resolve() -> None:
         window = "\n".join(lines[int(lo) - 1:int(hi or lo)])
         assert needle in window, f"{pointer} does not contain {needle!r}"
     # No stale pointers from the first draft.
-    assert not re.search(r"calendar_feed\.py:335|scheduler\.py:188|store\.py:586|store\.py:621-647", text)
+    assert not re.search(r"calendar_feed\.py:335|scheduler\.py:188|scheduler\.py:205-209|backtest_accumulator\.py:333\b|store\.py:586|store\.py:621-647", text)
 
 
 def test_runbook_commands_are_shell_agnostic_and_rollback_is_precise() -> None:

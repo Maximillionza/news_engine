@@ -1896,3 +1896,169 @@ def test_accumulator_iteration_heartbeats_only_on_a_completed_cycle():
             hb.assert_not_called()
             assert interval == accumulator.ACCUMULATOR_FALLBACK_INTERVAL_SECONDS
     print("PASS\n")
+
+
+# --- Calendar cache across FF fetch refusals (2026-12-15, PPI day) ---
+# In the final hour the loop wakes every 5 minutes but FF may be fetched only
+# once per 10 (shared cooldown), so every other fetch raised FetchCooldownError
+# and the run was lost: 2-3 final-hour runs instead of ~12.
+
+from data_layer.calendar_feed import FetchCooldownError
+
+
+def _patched_cycle_env(tmp, fetch_side_effect):
+    """Context managers for run_accumulator_cycle with a scripted fetch_calendar."""
+    now_bundle = lambda event, *a, **k: EventNewsBundle(event=event, articles=[], as_of_utc=dt.datetime.now(UTC_TZ))
+    return [
+        patch.object(accumulator, "fetch_calendar", side_effect=fetch_side_effect),
+        patch.object(accumulator, "filter_relevant_events", side_effect=lambda events, **kwargs: events),
+        patch.object(accumulator, "build_all_preview_sources", return_value=[]),
+        patch.object(accumulator, "build_event_news_bundle", side_effect=now_bundle),
+        patch.object(accumulator, "score_bundle", return_value=_fake_result()),
+        patch.object(accumulator, "DASHBOARD_DB_PATH", Path(tmp) / "dashboard.db"),
+    ]
+
+
+def _check_rows(db_path, now):
+    conn = store.get_connection(db_path)
+    rows = store.count_recent_checks(conn, since=now - dt.timedelta(days=30))
+    conn.close()
+    return rows
+
+
+def test_cooldown_refusal_runs_on_the_cached_calendar():
+    print("=== accumulator: a fetch refused by the FF cooldown 5 minutes after a good fetch still runs, on the cached calendar ===")
+    now = dt.datetime(2026, 12, 15, 12, 30, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], FetchCooldownError("cooldown")]):
+                stack.enter_context(cm)
+            first = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            second = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=5))
+        assert first == [event]
+        assert second == [event], "the cooldown refusal must fall back to the cached calendar"
+        assert _check_rows(db_path, now) == 2, "both runs scored the active event"
+    print("PASS\n")
+
+
+def test_any_fetch_failure_runs_on_the_cached_calendar():
+    print("=== accumulator: a real network failure within 30 minutes of a good fetch also uses the cache ===")
+    now = dt.datetime(2026, 12, 15, 12, 30, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], Exception("network down")]):
+                stack.enter_context(cm)
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            second = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=30))
+        assert second == [event], "exactly 30 minutes old is still usable"
+    print("PASS\n")
+
+
+def test_stale_cache_is_not_used():
+    print("=== accumulator: a cache older than 30 minutes is not used: the failed fetch returns None and scores nothing ===")
+    now = dt.datetime(2026, 12, 15, 11, 0, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], FetchCooldownError("cooldown")]):
+                stack.enter_context(cm)
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            second = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=31))
+        assert second is None
+        assert _check_rows(db_path, now) == 1, "only the first run scored"
+    print("PASS\n")
+
+
+def test_no_cache_failed_fetch_still_returns_none():
+    print("=== accumulator: a failed fetch with nothing cached returns None, as before ===")
+    with tempfile.TemporaryDirectory() as tmp:
+        with patch.object(accumulator, "fetch_calendar", side_effect=FetchCooldownError("cooldown")):
+            assert accumulator.run_accumulator_cycle(["XAUUSD"], db_path=Path(tmp) / "test.db") is None
+    print("PASS\n")
+
+
+def test_final_hour_gets_a_run_every_5_minutes_despite_the_cooldown():
+    print("=== accumulator: T-60 .. T-5 with every other fetch refused: 12 runs scored, each asking for 5 minutes ===")
+    release = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    event = _event_at(release, title="PPI m/m")
+    times = [release - dt.timedelta(minutes=m) for m in range(60, 0, -5)]
+    fetches = [[event] if i % 2 == 0 else FetchCooldownError("cooldown") for i in range(len(times))]
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, fetches):
+                stack.enter_context(cm)
+            for when in times:
+                events = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=when)
+                assert events == [event], f"run at {when:%H:%M} lost"
+                interval = accumulator.compute_accumulator_interval_seconds(events, now=when, recent_check_count=OVER_BUDGET)
+                assert interval == accumulator.FINAL_INTERVAL_SECONDS
+        assert _check_rows(db_path, release) == 12
+    print("PASS\n")
+
+
+def _iteration_after_failed_cycle():
+    with patch.object(accumulator, "run_accumulator_cycle", return_value=None), \
+         patch.object(accumulator, "filter_relevant_events", side_effect=lambda events, **kwargs: events), \
+         patch.object(accumulator, "touch_heartbeat") as hb:
+        interval = accumulator.run_accumulator_iteration(["XAUUSD"])
+    hb.assert_not_called()
+    return interval
+
+
+def test_failed_cycle_with_no_cache_sleeps_the_flat_fallback():
+    print("=== accumulator: cold-start fetch failure, nothing cached: 15-minute fallback ===")
+    assert accumulator._calendar_cache is None
+    assert _iteration_after_failed_cycle() == accumulator.ACCUMULATOR_FALLBACK_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+def test_failed_cycle_retries_on_the_cached_events_tier():
+    print("=== accumulator: failed cycle inside a final window known from the (even stale) cache retries in 5 minutes, not 15 ===")
+    now = dt.datetime.now(UTC_TZ)
+    soon = _fake_event(hours_from_now=0.5, now=now)
+    accumulator._calendar_cache = (now - dt.timedelta(hours=2), [soon])
+    assert _iteration_after_failed_cycle() == accumulator.FINAL_INTERVAL_SECONDS
+
+    # A far tier from the cache never stretches the fallback past 15 minutes.
+    far = _fake_event(hours_from_now=PRE_EVENT_WINDOW_HOURS + 50, now=now)
+    accumulator._calendar_cache = (now, [far])
+    assert _iteration_after_failed_cycle() == accumulator.ACCUMULATOR_FALLBACK_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+# --- A past event stops forcing the 15-minute tier (2026-12-15) ---
+# FF's feed never carries an actual, so `if event.actual` never skipped a
+# released event and every past event of the week pinned the 15-minute tier.
+
+def test_interval_ignores_an_event_past_its_grace_window():
+    print("=== accumulator interval: an event released 2 hours ago (no actual) gives FAR, not 15 minutes ===")
+    now = dt.datetime(2026, 12, 15, 15, 30, tzinfo=UTC_TZ)
+    past = _fake_event(hours_from_now=-2, now=now)
+    assert accumulator.compute_accumulator_interval_seconds([past], now=now) == accumulator.FAR_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+def test_interval_past_event_does_not_mask_the_next_events_tier():
+    print("=== accumulator interval: a past event plus one 40 hours out gives the hourly tier ===")
+    now = dt.datetime(2026, 12, 15, 15, 30, tzinfo=UTC_TZ)
+    events = [_fake_event(hours_from_now=-2, now=now, title="Past"), _fake_event(hours_from_now=40, now=now, title="Next")]
+    assert accumulator.compute_accumulator_interval_seconds(events, now=now) == accumulator.HOURLY_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+def test_interval_grace_window_edge():
+    print("=== accumulator interval: 29 minutes after release still FINAL; 31 minutes after, ignored ===")
+    now = dt.datetime(2026, 12, 15, 14, 0, tzinfo=UTC_TZ)
+    assert accumulator.compute_accumulator_interval_seconds(
+        [_fake_event(hours_from_now=-29 / 60, now=now)], now=now,
+    ) == accumulator.FINAL_INTERVAL_SECONDS
+    assert accumulator.compute_accumulator_interval_seconds(
+        [_fake_event(hours_from_now=-31 / 60, now=now)], now=now,
+    ) == accumulator.FAR_INTERVAL_SECONDS
+    print("PASS\n")

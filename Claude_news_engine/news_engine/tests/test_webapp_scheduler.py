@@ -768,3 +768,48 @@ def test_start_scheduler_starts_release_poller_once(monkeypatch):
     monkeypatch.setattr(release_poller, "start_release_poller", lambda *a, **k: calls.append(1))
     scheduler.start_scheduler(lambda: ["XAUUSD"])
     assert calls == [1]
+
+
+# --- 2026-12-15 (PPI day): past events and FF cooldown refusals ---
+
+def test_adaptive_interval_ignores_an_event_past_its_grace_window():
+    print("=== adaptive interval: an event released 2 hours ago with no actual no longer forces hourly polling ===")
+    now = dt.datetime(2026, 8, 10, 12, 0, tzinfo=UTC_TZ)
+    assert scheduler.compute_adaptive_interval_seconds([_event_at(-2, now=now)], now=now) == scheduler.FAR_INTERVAL_SECONDS
+    # Grace edge: 29 minutes after release still FINAL, 31 minutes after ignored.
+    assert scheduler.compute_adaptive_interval_seconds([_event_at(-29 / 60, now=now)], now=now) == scheduler.FINAL_INTERVAL_SECONDS
+    assert scheduler.compute_adaptive_interval_seconds([_event_at(-31 / 60, now=now)], now=now) == scheduler.FAR_INTERVAL_SECONDS
+    print("PASS\n")
+
+
+def test_cooldown_refusal_retries_after_the_remaining_cooldown():
+    print("=== scheduler: a fetch refused by the shared FF cooldown retries when the cooldown ends, not after an hour ===")
+    from data_layer.calendar_feed import FetchCooldownError, MIN_FETCH_INTERVAL_SECONDS
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with patch.object(scheduler, "fetch_calendar", side_effect=FetchCooldownError("cooldown")), \
+             patch.object(scheduler, "get_last_successful_fetch_age_seconds", return_value=200.0), \
+             patch.object(scheduler, "get_connection", lambda *a, **k: store.get_connection(db_path)), \
+             patch.object(scheduler, "touch_heartbeat") as hb, \
+             patch.object(scheduler, "maybe_refresh_macro_calendar"):
+            interval, prev = scheduler.run_scheduler_iteration(lambda: ["XAUUSD"], None)
+    assert interval == MIN_FETCH_INTERVAL_SECONDS - 200 + scheduler.COOLDOWN_RETRY_PAD_SECONDS
+    hb.assert_not_called()
+    print("PASS\n")
+
+
+def test_real_fetch_failure_keeps_the_hourly_retry():
+    print("=== scheduler: a real network failure still waits SCHEDULER_INTERVAL_SECONDS, and a later one is not shortened by an old refusal ===")
+    from data_layer.calendar_feed import FetchCooldownError
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with patch.object(scheduler, "get_last_successful_fetch_age_seconds", return_value=200.0), \
+             patch.object(scheduler, "get_connection", lambda *a, **k: store.get_connection(db_path)), \
+             patch.object(scheduler, "touch_heartbeat"), \
+             patch.object(scheduler, "maybe_refresh_macro_calendar"):
+            with patch.object(scheduler, "fetch_calendar", side_effect=FetchCooldownError("cooldown")):
+                scheduler.run_scheduler_iteration(lambda: ["XAUUSD"], None)
+            with patch.object(scheduler, "fetch_calendar", side_effect=Exception("network down")):
+                interval, _ = scheduler.run_scheduler_iteration(lambda: ["XAUUSD"], None)
+    assert interval == scheduler.SCHEDULER_INTERVAL_SECONDS
+    print("PASS\n")

@@ -15,7 +15,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from config.settings import EVENT_SURPRISE_DIRECTION
-from data_layer.calendar_feed import EconomicEvent, classify_surprise, fetch_calendar, filter_relevant_events
+from data_layer.calendar_feed import (
+    MIN_FETCH_INTERVAL_SECONDS, EconomicEvent, FetchCooldownError, classify_surprise, fetch_calendar,
+    filter_relevant_events, get_last_successful_fetch_age_seconds,
+)
 from data_layer.fred_actuals import get_actual_from_fred
 from ops.state import touch_heartbeat
 from scoring.surprise_scale import with_surprise_sigma
@@ -48,6 +51,14 @@ SENSE_CHECK_WINDOW_MINUTES = 15     # "a final sense check 15 min before" — on
 POST_RELEASE_GRACE_MINUTES = 30     # keep polling tightly briefly after the scheduled time, in case the release is delayed
 
 SCHEDULER_INTERVAL_SECONDS = RAMP_INTERVAL_SECONDS  # fallback used when a cycle's fetch fails and there's no fresh event list to reason from
+
+# 2026-12-15 (PPI day): a fetch refused by the shared FF cooldown (another
+# process, usually the article accumulator, fetched within the last 600 s) is
+# not an outage. It retries once the cooldown ends, plus this pad, instead of
+# sleeping SCHEDULER_INTERVAL_SECONDS (1 h) across a release. Set by
+# run_scoring_cycle(), consumed by run_scheduler_iteration().
+COOLDOWN_RETRY_PAD_SECONDS = 5
+_cooldown_retry_seconds: Optional[int] = None
 
 # After a macro-calendar refresh that wrote nothing (or raised), wait this
 # long before trying FRED again - the refresh script itself is self-gated
@@ -89,6 +100,11 @@ def compute_adaptive_interval_seconds(
         if event.actual:
             continue  # already resolved — doesn't need tight polling anymore
         hours_until = (event.event_time_utc - now).total_seconds() / 3600.0
+        if hours_until < -POST_RELEASE_GRACE_MINUTES / 60.0:
+            # 2026-12-15: past its grace window. FF's feed never carries an
+            # actual, so without this every past event of the week kept the
+            # hourly ramp tier (and an FF fetch an hour) until Sunday.
+            continue
 
         previous_time = previous_time_by_title.get(event.title)
         was_just_rescheduled = previous_time is not None and previous_time != event.event_time_utc
@@ -147,9 +163,19 @@ def run_scoring_cycle(tracked_symbols: list[str], db_path: Optional[Path] = None
     interval; a failed fetch means "no fresh info to reason from," not
     "nothing is urgent."
     """
+    global _cooldown_retry_seconds
+    _cooldown_retry_seconds = None
     conn = get_connection(db_path)
     try:
         all_events = fetch_calendar("thisweek")
+    except FetchCooldownError:
+        age = get_last_successful_fetch_age_seconds() or 0.0
+        remaining = max(0, int(MIN_FETCH_INTERVAL_SECONDS - age))
+        _cooldown_retry_seconds = min(SCHEDULER_INTERVAL_SECONDS, remaining + COOLDOWN_RETRY_PAD_SECONDS)
+        print(f"[scheduler] calendar fetch refused by the FF cooldown, keeping existing data; "
+              f"retrying in {_cooldown_retry_seconds}s")
+        conn.close()
+        return None
     except Exception as exc:  # noqa: BLE001 — a failed fetch must not crash the loop or wipe existing data
         print(f"[scheduler] WARNING: calendar fetch failed, keeping existing data: {exc}")
         conn.close()
@@ -317,6 +343,7 @@ def run_scheduler_iteration(
     previous_events: Optional[list[EconomicEvent]],
 ) -> tuple[int, Optional[list[EconomicEvent]]]:
     """One scheduler loop pass. Returns (seconds to sleep, previous_events for the next pass)."""
+    global _cooldown_retry_seconds
     try:
         events = run_scoring_cycle(tracked_symbols_provider())
         if events is None:
@@ -325,7 +352,9 @@ def run_scheduler_iteration(
             # either. previous_events is deliberately left as-is (not
             # cleared) so a reschedule detected before this failure
             # is still comparable against once a fetch succeeds again.
-            interval = SCHEDULER_INTERVAL_SECONDS
+            # A cooldown refusal retries when the cooldown ends (2026-12-15).
+            interval = _cooldown_retry_seconds or SCHEDULER_INTERVAL_SECONDS
+            _cooldown_retry_seconds = None
         else:
             interval = compute_adaptive_interval_seconds(events, previous_events=previous_events)
             previous_events = events

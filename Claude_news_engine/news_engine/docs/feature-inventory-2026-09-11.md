@@ -250,6 +250,18 @@ Rule: a news prediction for an occurrence exists only if it was scored strictly 
 | G. Outcome queue / confirm CLI shows the same pre-release call (same seeded rule); post-release-only occurrences drop out | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_store.py` (`get_predictions_awaiting_outcome`) |
 | H. Final pre-event evidence reader compares instants with a strict < (was a <= string compare) | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_store.py` (`get_final_pre_event_article_contributions`) |
 
+### 2k. Accumulator cadence — final-hour runs and past events (owner approved 2026-12-15, PPI day)
+
+Diagnosis: the final hour before a release got 2-3 runs (12:50, 13:10 UTC), not ~12, because every other 5-minute wake hit FF's shared 600 s fetch cooldown and dropped the run; and every released event of the week (FF never carries an actual) pinned the 15-minute tier until Sunday. The 20-runs/day budget and its 3-hour back-off are unchanged (owner decision; the softer back-off was not built). Deploy needs an accumulator restart and a webapp restart, outside the 12:30-14:00 UTC release window.
+
+| Feature | Status | Where |
+|---|---|---|
+| Calendar cache: a failed FF fetch (the cooldown refusal or any other error) runs the cycle on the last good calendar if it is at most 30 minutes old, so the 5-minute final tier runs as designed (~12 final-hour runs, last ~3-5 min before the print); FF is still fetched no more than once per 10 minutes. No usable cache = no run, as before | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_accumulator.py` (`_calendar_cache`, `CALENDAR_CACHE_MAX_AGE_SECONDS`, `_usable_cached_calendar`, `run_accumulator_cycle`) |
+| Failed-cycle sleep = min(15 min, the tier the last cached calendar implies), so a failure inside a final window retries in 5 minutes, not 15 | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_accumulator.py` (`_fallback_interval_seconds`, `run_accumulator_iteration`) |
+| Accumulator interval ignores an event more than 30 minutes past its release (it can never be scored again), so released events no longer hold the 15-minute tier all week | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_accumulator.py` (`compute_accumulator_interval_seconds`) |
+| Same rule for the webapp's calendar polling: a past event no longer holds the hourly FF fetch all week (less contention for the shared cooldown) | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `webapp/scheduler.py` (`compute_adaptive_interval_seconds`) |
+| Webapp calendar fetch refused by the shared FF cooldown retries when the cooldown ends (+5 s), not after 1 hour; a real fetch failure still waits 1 hour | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `webapp/scheduler.py` (`run_scoring_cycle`, `run_scheduler_iteration`, `COOLDOWN_RETRY_PAD_SECONDS`) |
+
 ---
 
 ## 3. Real accuracy, as of this review (not claimed, pulled live from `scoring/backtest_log.db`)

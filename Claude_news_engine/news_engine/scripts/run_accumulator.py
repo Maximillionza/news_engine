@@ -48,7 +48,7 @@ def main():
         return
     print(f"Starting the article-based backtest accumulator for: {tracked}")
     print("Poll interval adapts to how close the nearest tracked event is "
-          "(webapp/scheduler.py's compute_adaptive_interval_seconds tiers, reused here).")
+          "(the accumulator's own tiers: scoring/backtest_accumulator.py's compute_accumulator_interval_seconds).")
     print("Press Ctrl-C to stop.\n")
 
     start_accumulator(tracked)
