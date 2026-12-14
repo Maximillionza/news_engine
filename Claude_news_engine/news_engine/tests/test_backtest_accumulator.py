@@ -1974,6 +1974,24 @@ def test_stale_cache_is_not_used():
     print("PASS\n")
 
 
+def test_stale_cache_warning_says_the_cycle_was_skipped_and_why(capsys):
+    print("=== accumulator: a failed fetch with a stale cache logs that NO run happened, with the cache age ===")
+    now = dt.datetime(2026, 12, 15, 11, 0, tzinfo=UTC_TZ)
+    event = _event_at(dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ), title="PPI m/m")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, [[event], FetchCooldownError("cooldown")]):
+                stack.enter_context(cm)
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+            capsys.readouterr()
+            accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now + dt.timedelta(minutes=31))
+    out = capsys.readouterr().out
+    assert "cycle skipped, nothing scored" in out
+    assert "cached calendar is 1860s old" in out
+    print("PASS\n")
+
+
 def test_no_cache_failed_fetch_still_returns_none():
     print("=== accumulator: a failed fetch with nothing cached returns None, as before ===")
     with tempfile.TemporaryDirectory() as tmp:

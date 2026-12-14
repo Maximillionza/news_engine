@@ -810,7 +810,16 @@ def run_accumulator_cycle(
         except Exception as exc:  # noqa: BLE001 — a failed fetch must not crash the loop
             cached = _usable_cached_calendar(now)
             if cached is None:
-                print(f"[backtest_accumulator] WARNING: calendar fetch failed: {exc}")
+                # 2026-12-15 review: say plainly that this wake scored nothing (no
+                # heartbeat either), and how stale the cache is, so a run of these
+                # before a release is visible in the console, not only as a stale
+                # article_accumulator heartbeat.
+                if _calendar_cache is None:
+                    cache_note = "no cached calendar"
+                else:
+                    cache_note = f"cached calendar is {(now - _calendar_cache[0]).total_seconds():.0f}s old"
+                print(f"[backtest_accumulator] WARNING: calendar fetch failed ({exc}); {cache_note} "
+                      f"(max {CALENDAR_CACHE_MAX_AGE_SECONDS}s) - cycle skipped, nothing scored")
                 return None
             age_seconds, all_events = cached
             print(f"[backtest_accumulator] calendar fetch skipped ({type(exc).__name__}); "

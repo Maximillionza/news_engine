@@ -8,7 +8,7 @@ DOC = APP / "docs" / "b8-deploy.md"
 # pointer -> text that must appear on (or within) the cited lines
 EXPECTED = {
     "data_layer/calendar_feed.py:387": 'actual=item.get("actual") or None',
-    "webapp/scheduler.py:231-235": "get_actual_from_fred(",
+    "webapp/scheduler.py:238-242": "get_actual_from_fred(",
     "config/settings.py:153": "FRED_SERIES_ID_BY_EVENT_TITLE",
     # Section 1: the trend-window readers the seed and fills change.
     "scoring/backtest_accumulator.py:350": "get_event_history(conn, event_title)",
