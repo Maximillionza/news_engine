@@ -1800,6 +1800,38 @@ def test_stickiness_seed_comes_from_this_occurrences_own_latest_row():
     print("PASS\n")
 
 
+def _sources_seen_by_cycle(events, now, db_dir):
+    """Runs one cycle with a real (never-called) AV source; returns it as the cycle left it."""
+    from data_layer.news_feed import AlphaVantageNewsSource
+    av = AlphaVantageNewsSource(api_key="fake-key-for-test")
+    with patch.object(accumulator, "fetch_calendar", return_value=events), \
+         patch.object(accumulator, "filter_relevant_events", side_effect=lambda evs, **kwargs: evs), \
+         patch.object(accumulator, "build_all_preview_sources", return_value=[av]), \
+         patch.object(accumulator, "build_event_news_bundle",
+                      side_effect=lambda event, *a, **k: EventNewsBundle(event=event, articles=[], as_of_utc=now)), \
+         patch.object(accumulator, "score_bundle", return_value=_fake_result()), \
+         patch.object(accumulator, "DASHBOARD_DB_PATH", Path(db_dir) / "dashboard.db"):
+        accumulator.run_accumulator_cycle(["XAUUSD"], db_path=Path(db_dir) / "test.db", now=now)
+    return av
+
+
+def test_accumulator_cycle_sets_fresh_window_near_release():
+    print("=== accumulator: an event within the final hour makes the AV source refetch a cache older than 15 min ===")
+    now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=UTC_TZ)
+    with tempfile.TemporaryDirectory() as tmp:
+        av = _sources_seen_by_cycle([_fake_event(hours_from_now=0.5, now=now)], now, tmp)
+        assert av.fresh_within_s == 900, av.fresh_within_s
+    with tempfile.TemporaryDirectory() as tmp:
+        av = _sources_seen_by_cycle([_fake_event(hours_from_now=5, now=now)], now, tmp)
+        assert av.fresh_within_s is None, av.fresh_within_s
+    with tempfile.TemporaryDirectory() as tmp:
+        # One event in its final hour is enough, whatever else is active.
+        events = [_fake_event(hours_from_now=5, now=now, title="Later Event"), _fake_event(hours_from_now=0.5, now=now)]
+        av = _sources_seen_by_cycle(events, now, tmp)
+        assert av.fresh_within_s == 900, av.fresh_within_s
+    print("PASS\n")
+
+
 if __name__ == "__main__":
     test_score_and_record_event_skips_fx_cross_instruments_without_calling_score_bundle()
     test_nothing_is_scored_or_written_at_or_after_the_release()
@@ -1826,6 +1858,7 @@ if __name__ == "__main__":
     test_budget_log_stays_quiet_when_the_cap_alone_sets_the_sleep()
     test_run_accumulator_cycle_logs_a_check_on_successful_fetch()
     test_run_accumulator_cycle_does_not_log_a_check_on_failed_fetch()
+    test_accumulator_cycle_sets_fresh_window_near_release()
     test_four_active_events_in_one_run_write_one_check()
     test_budget_threshold_is_reached_by_runs_not_by_events()
     test_run_with_one_failed_fetch_and_the_rest_ok_still_writes_one_check()

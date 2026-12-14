@@ -50,6 +50,11 @@ class NewsArticle:
         return f"<NewsArticle {self.title[:60]!r} src={self.source} age={self.age_minutes():.0f}m>"
 
 
+def _utc_now() -> dt.datetime:
+    """Wall clock for AlphaVantageNewsSource's cache and daily cap (patched in tests)."""
+    return dt.datetime.now(UTC_TZ)
+
+
 class NewsSource(Protocol):
     """Interface every news source fetcher must implement."""
     name: str
@@ -62,13 +67,28 @@ class AlphaVantageNewsSource:
     """
     Alpha Vantage NEWS_SENTIMENT endpoint.
     Docs: https://www.alphavantage.co/documentation/#news-sentiment
-    Free tier: 25 requests/day as of last check — verify current limits
-    before relying on this for continuous polling. Nothing in this
-    codebase currently polls it repeatedly — it's only ever called
-    on-demand from scripts/run_live_check.py or scoring/backtest.py, so a
-    single wired-in run is nowhere near the daily cap. If this ever gets
-    wired into something that re-polls on a schedule, budget the calls
-    (tighter near a tracked event, sparse otherwise) before doing so.
+    Free tier: 25 requests/day as of last check — verify current limits.
+
+    2026-12-15: this IS now polled on a schedule. The article accumulator
+    (scoring/backtest_accumulator.py) rebuilds its sources every run and
+    used to make one request per active event per run, ~100 a day against
+    the 25/day quota, so the final pre-release runs got nothing. Three
+    guards, all held at CLASS level so they outlive that per-run rebuild
+    (process-wide; a restart resets them):
+      - Cache: one response per topics value is reused for CACHE_TTL_SECONDS
+        when it was fetched for the same or an earlier since_utc (an earlier
+        window is a superset; event_context re-windows each article per
+        event). A failed request is remembered the same way, so the next
+        event in the same run does not spend another call on it.
+      - fresh_within_s (instance attribute, default None): when set, a cache
+        older than that is refetched even inside the TTL. The accumulator
+        sets FINAL_WINDOW_FRESH_SECONDS while an event is in its final hour.
+      - Daily cap: at most DAILY_CALL_CAP real requests per UTC date; past
+        it, fetch() raises without calling Alpha Vantage.
+    Alpha Vantage answers quota exhaustion, throttling and bad keys with
+    HTTP 200 and no "feed" field; fetch() raises on that instead of
+    returning [] (fetch_from_all_sources logs it per source). No error
+    message ever includes the request params, URL or key.
     """
     name = "alpha_vantage_news"
     BASE_URL = "https://www.alphavantage.co/query"
@@ -95,22 +115,104 @@ class AlphaVantageNewsSource:
     #      free tier doesn't solve that, it has the same problem.
     DEFAULT_TOPICS = "economy_macro"
 
+    CACHE_TTL_SECONDS = 3600         # seconds a response (or failure) is reused across events and runs
+    DAILY_CALL_CAP = 20              # real requests per UTC date; under the 25/day free quota
+    FINAL_WINDOW_FRESH_SECONDS = 900  # fresh_within_s the accumulator sets in an event's final hour
+    REQUEST_LIMIT = 1000             # items per request (API max); one call covers more of the 72h window than 50
+    # Alpha Vantage's non-data payload keys, in the order reported.
+    _PAYLOAD_NOTICE_KEYS = ("Information", "Note", "Error Message")
+
+    # Process-wide state (see class docstring). topics -> entry dict with
+    # fetched_at, since_utc and either "articles" or "error".
+    _cache: dict = {}
+    _calls_date: Optional[dt.date] = None
+    _calls_today: int = 0
+
     def __init__(self, api_key: str = ALPHA_VANTAGE_API_KEY):
         if not api_key:
             raise ValueError("ALPHA_VANTAGE_API_KEY not set")
         self.api_key = api_key
+        self.fresh_within_s: Optional[int] = None
+
+    @classmethod
+    def reset_cache_only(cls) -> None:
+        cls._cache = {}
+
+    @classmethod
+    def reset_shared_state(cls) -> None:
+        """Drops the shared cache and the daily call counter (tests, mainly)."""
+        cls._cache = {}
+        cls._calls_date = None
+        cls._calls_today = 0
+
+    def _redact(self, text: str) -> str:
+        return text.replace(self.api_key, "***") if self.api_key else text
+
+    def _cached(self, topics: str, since_utc: dt.datetime, now: dt.datetime) -> Optional[dict]:
+        entry = type(self)._cache.get(topics)
+        if entry is None or entry["since_utc"] > since_utc:
+            return None
+        age = (now - entry["fetched_at"]).total_seconds()
+        if age >= self.CACHE_TTL_SECONDS:
+            return None
+        if self.fresh_within_s is not None and age > self.fresh_within_s:
+            return None
+        return entry
+
+    def _count_call(self, now: dt.datetime) -> None:
+        cls = type(self)
+        today = now.date()
+        if cls._calls_date != today:
+            cls._calls_date = today
+            cls._calls_today = 0
+        if cls._calls_today >= self.DAILY_CALL_CAP:
+            raise RuntimeError(
+                f"alpha_vantage_news: daily cap reached ({self.DAILY_CALL_CAP} calls on {today.isoformat()} UTC)"
+            )
+        cls._calls_today += 1
 
     def fetch(self, query: str, since_utc: dt.datetime, limit: int = 50) -> list[NewsArticle]:
+        """`limit` is ignored: every request asks for REQUEST_LIMIT items (2026-12-15)."""
+        topics = query if query else self.DEFAULT_TOPICS
+        now = _utc_now()
+        entry = self._cached(topics, since_utc, now)
+        if entry is not None:
+            if "error" in entry:
+                raise RuntimeError(f"{entry['error']} (cached from {entry['fetched_at']:%H:%M} UTC)")
+            return list(entry["articles"])
+
+        self._count_call(now)  # raises past the cap, before any request
+        try:
+            articles = self._request(topics, since_utc)
+        except Exception as exc:
+            message = self._redact(str(exc))
+            if not message.startswith("alpha_vantage_news:"):
+                message = f"alpha_vantage_news: request failed ({type(exc).__name__}: {message[:160]})"
+            type(self)._cache[topics] = {"fetched_at": now, "since_utc": since_utc, "error": message}
+            raise RuntimeError(message) from None  # no chained traceback: it may carry the URL
+        type(self)._cache[topics] = {"fetched_at": now, "since_utc": since_utc, "articles": articles}
+        return list(articles)
+
+    def _request(self, topics: str, since_utc: dt.datetime) -> list[NewsArticle]:
         params = {
             "function": "NEWS_SENTIMENT",
-            "topics": query if query else self.DEFAULT_TOPICS,
+            "topics": topics,
             "time_from": since_utc.strftime("%Y%m%dT%H%M"),
-            "limit": min(limit, 200),
+            "limit": self.REQUEST_LIMIT,
             "apikey": self.api_key,
         }
         resp = requests.get(self.BASE_URL, params=params, timeout=15)
         resp.raise_for_status()
         data = resp.json()
+
+        # 2026-12-15: quota, throttling and bad keys come back as HTTP 200
+        # with no "feed" — say which, never echoing params/URL/key.
+        if not isinstance(data, dict) or "feed" not in data:
+            notice_key = next((k for k in self._PAYLOAD_NOTICE_KEYS if isinstance(data, dict) and k in data), None)
+            if notice_key is None:
+                raise RuntimeError("alpha_vantage_news: no feed (unexpected payload)")
+            notice = self._redact(str(data[notice_key]))
+            raise RuntimeError(f"alpha_vantage_news: no feed ({notice_key}: {notice[:160]})")
 
         articles = []
         for item in data.get("feed", []):

@@ -789,6 +789,22 @@ def _fallback_interval_seconds() -> int:
     return min(ACCUMULATOR_FALLBACK_INTERVAL_SECONDS, compute_accumulator_interval_seconds(events))
 
 
+def _set_alpha_vantage_freshness(sources: list, active: list, now: dt.datetime) -> None:
+    """
+    2026-12-15: Alpha Vantage serves a shared response for up to an hour (its
+    25/day quota). While any active event is in its final hour before release,
+    ask for one no older than FINAL_WINDOW_FRESH_SECONDS so the last pre-release
+    runs see fresh articles; otherwise leave the TTL alone.
+    """
+    window = dt.timedelta(hours=FINAL_WINDOW_HOURS)
+    near_release = any(now < event.event_time_utc <= now + window for event in active)
+    # Matched by name, not imported: an extra import line here would shift the
+    # line pointers tests/test_b8_deploy_doc.py pins in this file.
+    for source in sources:
+        if getattr(source, "name", None) == "alpha_vantage_news":
+            source.fresh_within_s = type(source).FINAL_WINDOW_FRESH_SECONDS if near_release else None
+
+
 def run_accumulator_cycle(
     instruments: list[str],
     db_path: Optional[Path] = None,
@@ -847,6 +863,7 @@ def run_accumulator_cycle(
             # instrument — identical across instruments for a given event.
             if sources is None:
                 sources = build_all_preview_sources()
+                _set_alpha_vantage_freshness(sources, active, now)
             # R5: fetched once per CYCLE, not once per event — it's a
             # USD-level read (dollar index / real yields), not specific to
             # any one event, same "build once, reuse" reasoning as `sources`

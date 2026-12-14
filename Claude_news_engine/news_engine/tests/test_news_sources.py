@@ -3,6 +3,8 @@ Tests for the Alpha Vantage wiring added to data_layer/news_feed.py and
 data_layer/rss_sources.py — synthetic, no live network needed (requests
 is patched). Same plain-assert/__main__ style as tests/test_scoring_smoke.py.
 """
+import contextlib
+import io
 import sys
 import os
 import datetime as dt
@@ -46,6 +48,7 @@ def test_no_key_raises_value_error():
 
 def test_empty_query_maps_to_default_topics_not_sent_literally_empty():
     print("=== AlphaVantageNewsSource: query='' maps to DEFAULT_TOPICS, not a literal empty topics param ===")
+    AlphaVantageNewsSource.reset_shared_state()  # 2026-12-15: class-level cache
     source = AlphaVantageNewsSource(api_key="fake-key-for-test")
     since = dt.datetime(2026, 8, 9, tzinfo=dt.timezone.utc)
 
@@ -64,6 +67,7 @@ def test_empty_query_maps_to_default_topics_not_sent_literally_empty():
 
 def test_explicit_query_passed_through_unchanged():
     print("=== AlphaVantageNewsSource: a real query string is passed through as-is, not overridden ===")
+    AlphaVantageNewsSource.reset_shared_state()  # 2026-12-15: class-level cache
     source = AlphaVantageNewsSource(api_key="fake-key-for-test")
     since = dt.datetime(2026, 8, 9, tzinfo=dt.timezone.utc)
 
@@ -78,6 +82,7 @@ def test_explicit_query_passed_through_unchanged():
 
 def test_native_sentiment_and_published_date_parsed_correctly():
     print("=== AlphaVantageNewsSource: response parses into NewsArticle with native_sentiment set ===")
+    AlphaVantageNewsSource.reset_shared_state()  # 2026-12-15: class-level cache
     source = AlphaVantageNewsSource(api_key="fake-key-for-test")
     since = dt.datetime(2026, 8, 9, tzinfo=dt.timezone.utc)
 
@@ -116,6 +121,259 @@ def test_combined_builder_excludes_alpha_vantage_when_key_absent():
     print("PASS\n")
 
 
+# --- 2026-12-15: visible failures, shared cache and daily cap -------------
+# The cache and the call counter are class-level (they must outlive the
+# accumulator's per-run rebuild of its sources), so every test below starts
+# from a clean slate. tests/conftest.py resets them for pytest runs too.
+
+FAKE_KEY = "fake-key-for-test-SECRET123"
+T0 = dt.datetime(2026, 12, 15, 9, 0, tzinfo=dt.timezone.utc)
+
+
+def _payload_response(payload):
+    resp = MagicMock()
+    resp.raise_for_status = MagicMock()
+    resp.json.return_value = payload
+    return resp
+
+
+def _one_article_response():
+    return _fake_response([{"title": "Producer prices rise", "time_published": "20261215T080000", "sentiment": 0.1}])
+
+
+def test_av_fetch_raises_on_information_payload():
+    print("=== AlphaVantageNewsSource: quota 'Information' payload raises, never echoes the key ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0):
+        mock_requests.get.return_value = _payload_response(
+            {"Information": "We have detected your API key as " + FAKE_KEY + " and our standard rate limit is 25 requests per day."}
+        )
+        try:
+            source.fetch(query="", since_utc=T0 - dt.timedelta(hours=72))
+            assert False, "expected RuntimeError on a payload with no 'feed'"
+        except RuntimeError as exc:
+            msg = str(exc)
+            assert "Information" in msg, msg
+            assert "alpha_vantage_news" in msg, msg
+            assert FAKE_KEY not in msg, "the api key must never appear in the error"
+            assert "apikey" not in msg and "alphavantage.co" not in msg, "params/URL must never appear in the error"
+    print("PASS\n")
+
+
+def test_av_fetch_raises_on_error_message_payload():
+    print("=== AlphaVantageNewsSource: 'Error Message' payload raises RuntimeError ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0):
+        mock_requests.get.return_value = _payload_response({"Error Message": "Invalid API call."})
+        try:
+            source.fetch(query="", since_utc=T0 - dt.timedelta(hours=72))
+            assert False, "expected RuntimeError"
+        except RuntimeError as exc:
+            assert "Error Message" in str(exc) and "Invalid API call" in str(exc)
+    print("PASS\n")
+
+
+def test_av_fetch_unexpected_payload_and_http_error_never_leak_key():
+    print("=== AlphaVantageNewsSource: unknown payload and HTTP errors raise with the key redacted ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0):
+        mock_requests.get.return_value = _payload_response({"something": "else"})
+        try:
+            source.fetch(query="", since_utc=T0 - dt.timedelta(hours=72))
+            assert False, "expected RuntimeError"
+        except RuntimeError as exc:
+            assert "unexpected payload" in str(exc)
+
+    AlphaVantageNewsSource.reset_shared_state()
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0):
+        bad = MagicMock()
+        bad.raise_for_status.side_effect = Exception(
+            "401 Client Error for url: https://www.alphavantage.co/query?function=NEWS_SENTIMENT&apikey=" + FAKE_KEY
+        )
+        mock_requests.get.return_value = bad
+        try:
+            source.fetch(query="", since_utc=T0 - dt.timedelta(hours=72))
+            assert False, "expected RuntimeError"
+        except RuntimeError as exc:
+            assert FAKE_KEY not in str(exc), "an HTTP error's URL carries the key; it must be redacted"
+            assert "401" in str(exc)
+    print("PASS\n")
+
+
+def test_fetch_from_all_sources_logs_av_quota_and_keeps_rss():
+    print("=== fetch_from_all_sources: AV quota payload is a WARNING line, RSS articles still returned ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    av = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    rss = MagicMock()
+    rss.name = "rss_stub"
+    rss.fetch.return_value = [
+        news_feed.NewsArticle(title=f"rss {i}", summary="", source="stub", source_type="rss_stub",
+                              published_utc=T0 - dt.timedelta(hours=i + 1), url=f"https://example.com/{i}")
+        for i in range(2)
+    ]
+    out = io.StringIO()
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0), \
+         contextlib.redirect_stdout(out):
+        mock_requests.get.return_value = _payload_response({"Information": "rate limit reached"})
+        articles = news_feed.fetch_from_all_sources([rss, av], query="", since_utc=T0 - dt.timedelta(hours=72))
+    assert len(articles) == 2
+    assert "source 'alpha_vantage_news' failed" in out.getvalue(), out.getvalue()
+    assert FAKE_KEY not in out.getvalue()
+    print("PASS\n")
+
+
+def test_av_limit_requests_up_to_1000():
+    print("=== AlphaVantageNewsSource: one request asks for up to 1000 items, not the caller's 50 ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0):
+        mock_requests.get.return_value = _fake_response([])
+        source.fetch(query="", since_utc=T0 - dt.timedelta(hours=72), limit=50)
+        assert mock_requests.get.call_args.kwargs["params"]["limit"] == 1000
+    print("PASS\n")
+
+
+def test_av_cache_one_request_per_ttl_across_events():
+    print("=== AlphaVantageNewsSource: second event within the TTL (later since) is served from cache ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        with patch.object(news_feed, "_utc_now", return_value=T0):
+            first = AlphaVantageNewsSource(api_key=FAKE_KEY).fetch("", T0 - dt.timedelta(hours=72))
+        # A fresh instance (the accumulator rebuilds its sources every run) still hits the shared cache.
+        with patch.object(news_feed, "_utc_now", return_value=T0 + dt.timedelta(minutes=30)):
+            second = AlphaVantageNewsSource(api_key=FAKE_KEY).fetch("", T0 - dt.timedelta(hours=10))
+        assert mock_requests.get.call_count == 1, f"expected 1 request, got {mock_requests.get.call_count}"
+        assert [a.title for a in second] == [a.title for a in first] == ["Producer prices rise"]
+    print("PASS\n")
+
+
+def test_av_cache_expires_after_ttl():
+    print("=== AlphaVantageNewsSource: a cache older than the TTL refetches ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        with patch.object(news_feed, "_utc_now", return_value=T0):
+            source.fetch("", T0 - dt.timedelta(hours=72))
+        with patch.object(news_feed, "_utc_now", return_value=T0 + dt.timedelta(seconds=AlphaVantageNewsSource.CACHE_TTL_SECONDS + 1)):
+            source.fetch("", T0 - dt.timedelta(hours=72))
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
+def test_av_cache_refetches_when_since_earlier_than_cached():
+    print("=== AlphaVantageNewsSource: an earlier since_utc than the cached one triggers a new request ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0):
+        mock_requests.get.return_value = _one_article_response()
+        source.fetch("", T0 - dt.timedelta(hours=10))
+        source.fetch("", T0 - dt.timedelta(hours=72))
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
+def test_av_cache_is_keyed_by_topics():
+    print("=== AlphaVantageNewsSource: a different topics query is not served another topic's cache ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests, \
+         patch.object(news_feed, "_utc_now", return_value=T0):
+        mock_requests.get.return_value = _one_article_response()
+        source.fetch("", T0 - dt.timedelta(hours=10))
+        source.fetch("earnings", T0 - dt.timedelta(hours=10))
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
+def test_av_failure_is_remembered_not_retried_per_event():
+    print("=== AlphaVantageNewsSource: a failed request is not repeated for the next event in the same run ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _payload_response({"Information": "rate limit reached"})
+        with patch.object(news_feed, "_utc_now", return_value=T0):
+            for _ in range(3):
+                try:
+                    source.fetch("", T0 - dt.timedelta(hours=72))
+                    assert False, "expected RuntimeError"
+                except RuntimeError as exc:
+                    assert "Information" in str(exc)
+        assert mock_requests.get.call_count == 1, f"expected 1 request, got {mock_requests.get.call_count}"
+        # After the TTL it tries again (quota may be back).
+        mock_requests.get.return_value = _one_article_response()
+        with patch.object(news_feed, "_utc_now", return_value=T0 + dt.timedelta(seconds=AlphaVantageNewsSource.CACHE_TTL_SECONDS + 1)):
+            assert len(source.fetch("", T0 - dt.timedelta(hours=72))) == 1
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
+def test_av_daily_cap_blocks_request():
+    print("=== AlphaVantageNewsSource: past DAILY_CALL_CAP requests on one UTC date, no request is made ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    cap = AlphaVantageNewsSource.DAILY_CALL_CAP
+    assert cap == 20
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        # The cache is dropped between calls so each one needs a real request.
+        day_start = dt.datetime(2026, 12, 15, 0, 0, tzinfo=dt.timezone.utc)
+        for i in range(cap):
+            now = day_start + dt.timedelta(minutes=i)  # all on 2026-12-15 UTC
+            AlphaVantageNewsSource.reset_cache_only()
+            with patch.object(news_feed, "_utc_now", return_value=now):
+                source.fetch("", now - dt.timedelta(hours=72))
+        assert mock_requests.get.call_count == cap
+        AlphaVantageNewsSource.reset_cache_only()
+        with patch.object(news_feed, "_utc_now", return_value=day_start + dt.timedelta(hours=23)):
+            try:
+                source.fetch("", day_start)
+                assert False, "expected RuntimeError once the cap is reached"
+            except RuntimeError as exc:
+                assert "daily cap reached" in str(exc)
+        assert mock_requests.get.call_count == cap, "the capped call must not reach requests.get"
+        # A new UTC date resets the counter.
+        with patch.object(news_feed, "_utc_now", return_value=day_start + dt.timedelta(days=1, minutes=1)):
+            source.fetch("", day_start)
+        assert mock_requests.get.call_count == cap + 1
+    print("PASS\n")
+
+
+def test_av_fresh_within_forces_refetch_in_final_window():
+    print("=== AlphaVantageNewsSource: fresh_within_s=900 refetches a 20-minute-old cache despite the 3600 s TTL ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        with patch.object(news_feed, "_utc_now", return_value=T0):
+            AlphaVantageNewsSource(api_key=FAKE_KEY).fetch("", T0 - dt.timedelta(hours=72))
+        # Without fresh_within_s a 20-minute-old cache is served.
+        with patch.object(news_feed, "_utc_now", return_value=T0 + dt.timedelta(minutes=20)):
+            AlphaVantageNewsSource(api_key=FAKE_KEY).fetch("", T0 - dt.timedelta(hours=72))
+        assert mock_requests.get.call_count == 1
+        # With it, the same age forces a live call.
+        fresh = AlphaVantageNewsSource(api_key=FAKE_KEY)
+        fresh.fresh_within_s = 900
+        with patch.object(news_feed, "_utc_now", return_value=T0 + dt.timedelta(minutes=20)):
+            fresh.fetch("", T0 - dt.timedelta(hours=72))
+        assert mock_requests.get.call_count == 2
+        # ...and a 5-minute-old cache is still served inside the final window.
+        with patch.object(news_feed, "_utc_now", return_value=T0 + dt.timedelta(minutes=25)):
+            fresh.fetch("", T0 - dt.timedelta(hours=72))
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
 if __name__ == "__main__":
     test_no_key_raises_value_error()
     test_empty_query_maps_to_default_topics_not_sent_literally_empty()
@@ -123,4 +381,16 @@ if __name__ == "__main__":
     test_native_sentiment_and_published_date_parsed_correctly()
     test_combined_builder_includes_alpha_vantage_when_key_present()
     test_combined_builder_excludes_alpha_vantage_when_key_absent()
+    test_av_fetch_raises_on_information_payload()
+    test_av_fetch_raises_on_error_message_payload()
+    test_av_fetch_unexpected_payload_and_http_error_never_leak_key()
+    test_fetch_from_all_sources_logs_av_quota_and_keeps_rss()
+    test_av_limit_requests_up_to_1000()
+    test_av_cache_one_request_per_ttl_across_events()
+    test_av_cache_expires_after_ttl()
+    test_av_cache_refetches_when_since_earlier_than_cached()
+    test_av_cache_is_keyed_by_topics()
+    test_av_failure_is_remembered_not_retried_per_event()
+    test_av_daily_cap_blocks_request()
+    test_av_fresh_within_forces_refetch_in_final_window()
     print("All news_sources tests passed.")

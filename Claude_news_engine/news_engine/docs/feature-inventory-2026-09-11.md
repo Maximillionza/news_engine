@@ -264,6 +264,18 @@ Diagnosis: the final hour before a release got 2-3 runs (12:50, 13:10 UTC), not 
 | Shared-cooldown guard test: the real accumulator and webapp loop iterations run against the real FF cooldown on a fake clock across 30 webapp phases; each must leave the accumulator at least 9 final-hour runs, at least 4 in the last 30 minutes, the last within 6 minutes of the print | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `tests/test_ff_cooldown_sharing.py` |
 | A failed accumulator fetch with no usable cache now logs that the cycle was skipped and nothing scored, with the cache age, instead of a bare fetch-failed warning | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_accumulator.py` (`run_accumulator_cycle`) |
 
+### 2l. Alpha Vantage articles reaching scoring (owner approved 2026-12-15, PPI day)
+
+Diagnosis: 0 of 1,685 keyword-matched article rows since 2026-10-22 came from Alpha Vantage. The accumulator made one request per active event per run (~100/day against the 25/day free quota), and Alpha Vantage answers quota/throttle/bad-key with HTTP 200 and no "feed", which the fetcher turned into a silent []. Not built (owner ruling): more Alpha Vantage topics (they AND together). Expect 0-2 extra PPI articles at most: the topic is generic and the PPI keyword filter is strict. Alpha Vantage's native sentiment (trust weight 0.7) bypasses lexicon/FinBERT, so articles that do pass now change scoring inputs. Deploy needs an accumulator restart.
+
+| Feature | Status | Where |
+|---|---|---|
+| A payload with no "feed" raises `alpha_vantage_news: no feed (Information/Note/Error Message: ...)` (or "unexpected payload"), logged per source by `fetch_from_all_sources` while RSS still scores; HTTP errors are re-raised with the key redacted; no message carries params, URL or key | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `data_layer/news_feed.py` (`AlphaVantageNewsSource.fetch`, `_request`, `_redact`) |
+| Class-level response cache, 3600 s TTL, keyed by topics; served only when cached for the same or an earlier since_utc (an earlier requested since refetches). A failed request is remembered the same way, so later events in the run do not retry it | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `data_layer/news_feed.py` (`CACHE_TTL_SECONDS`, `_cache`, `_cached`) |
+| Daily cap: at most 20 real requests per UTC date per process; past it, fetch raises without calling Alpha Vantage | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `data_layer/news_feed.py` (`DAILY_CALL_CAP`, `_count_call`) |
+| Final-hour freshness: while any active event is within FINAL_WINDOW_HOURS of its release, the accumulator sets `fresh_within_s=900` on the Alpha Vantage source, so a cache older than 15 minutes is refetched (still within the cap) | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `scoring/backtest_accumulator.py` (`_set_alpha_vantage_freshness`), `data_layer/news_feed.py` (`fresh_within_s`, `FINAL_WINDOW_FRESH_SECONDS`) |
+| Alpha Vantage requests 1000 items per call (was min(caller limit, 200), i.e. 50) so one call covers more of the 72h window; other sources unchanged | **Built 2026-12-15, awaiting deploy** (branch `news-engine/ppi-day`) | `data_layer/news_feed.py` (`REQUEST_LIMIT`) |
+
 ---
 
 ## 3. Real accuracy, as of this review (not claimed, pulled live from `scoring/backtest_log.db`)
