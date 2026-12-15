@@ -307,12 +307,24 @@ def test_undecodable_bytes_read_as_none():
 def test_an_empty_or_invalid_download_never_replaces_the_copy(payload):
     _write_copy(_utc_now() - dt.timedelta(minutes=12), "0.4%")
     before = calendar_feed._SHARED_CALENDAR_FILE.read_text()
-    with patch.object(calendar_feed.requests, "get", return_value=_FakeResponse(payload)):
-        try:
-            calendar_feed.fetch_calendar()
-        except TypeError:
-            pass  # a dict payload has always failed the fetch
+    # A 200 without a calendar is a failed download: returning [] put the caller to sleep for 12 hours.
+    with patch.object(calendar_feed.requests, "get", return_value=_FakeResponse(payload)), \
+            pytest.raises((TypeError, ValueError)):
+        calendar_feed.fetch_calendar()
     assert calendar_feed._SHARED_CALENDAR_FILE.read_text() == before
+
+
+def test_an_empty_reply_falls_back_to_the_shared_copy_in_both_processes(tmp_path):
+    _write_copy(_utc_now() - dt.timedelta(minutes=12), release=_utc_now() + dt.timedelta(hours=30))
+    with patch.object(calendar_feed.requests, "get", return_value=_FakeResponse([])):
+        with patch.object(acc, "score_and_record_event"), patch.object(acc, "build_all_preview_sources", return_value=[]), \
+                patch.object(acc, "get_macro_backdrop_read", return_value=None), \
+                patch.object(acc, "get_cot_positioning_read", return_value=None):
+            events = acc.run_accumulator_cycle(["XAUUSD"], db_path=tmp_path / "acc.db")
+        assert [event.title for event in events] == ["PPI m/m"]
+        calendar_feed._LAST_FETCH_TIMESTAMP_FILE.unlink()
+        _, web_events, _ = _web_iteration(tmp_path, fetch=calendar_feed.fetch_calendar)
+        assert [event.title for event in web_events] == ["PPI m/m"]
 
 
 def test_a_failed_download_keeps_the_copy():

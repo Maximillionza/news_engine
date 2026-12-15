@@ -437,13 +437,13 @@ def fetch_calendar(period: str = "thisweek", timeout: int = 15) -> list[Economic
     now = dt.datetime.now(dt.timezone.utc)
     _record_fetch_attempt(now)  # before the network call — a failed request still counts against FF's limit
 
-    url = FF_BASE_URL.format(period=period)
-    resp = requests.get(url, timeout=timeout, headers={"User-Agent": "news-fundamental-engine/0.1"})
+    resp = requests.get(FF_BASE_URL.format(period=period), timeout=timeout, headers={"User-Agent": "news-fundamental-engine/0.1"})
     resp.raise_for_status()
     raw_events = resp.json()
     events = _parse_raw_events(raw_events)
-    if isinstance(raw_events, list) and events:
-        _save_shared_calendar(now, raw_events)  # an empty or unreadable payload never replaces a good copy
+    if not isinstance(raw_events, list) or not events:  # a 200 with no calendar is a failed download, not a quiet week
+        raise ValueError("calendar feed answered with no readable events")
+    _save_shared_calendar(now, raw_events)
     return events
 
 
