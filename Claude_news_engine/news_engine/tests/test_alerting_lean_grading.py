@@ -370,18 +370,76 @@ def test_format_summary_line_exact():
     grades = ([_grade("right")] * 5 + [_grade("wrong")] * 3 + [_grade("no_move")] * 4
               + [_grade("right", "published")] * 2 + [_grade("no_lean", "published")] * 6
               + [_grade("no_data", "published")] + [_grade("no_baseline", "published")])
-    result = {"written": 22, "pending": 3, "already_present": 0, "fetch_failed": {},
+    result = {"written": 22, "written_alerts": 6, "pending": 3, "pending_alerts": 2, "already_present": 0,
+              "fetch_failed": {},
               "counts": lg.summarize_grades(grades)}
     assert lg.format_summary_line(result) == (
-        "graded 22: right 7, wrong 3, no_move 4, no_lean 6, no_data 1, no_baseline 1; "
-        "hit rate 70.0% (7 of 10); detected 62.5% (5 of 8); pending 3"
+        "graded 22: right 7, wrong 3, no_move 4, no_lean 6, no_data 1, no_baseline 1 (cells, from 6 alerts); "
+        "hit rate 70.0% (7 of 10); detected 62.5% (5 of 8); pending 3 cells from 2 alerts"
     )
-    empty = {"written": 0, "pending": 0, "already_present": 4, "fetch_failed": {"XAUUSD": "boom", "US30": "x"},
+    empty = {"written": 0, "written_alerts": 0, "pending": 0, "pending_alerts": 0, "already_present": 4,
+             "fetch_failed": {"XAUUSD": "boom", "US30": "x"},
              "counts": lg.summarize_grades([])}
     assert lg.format_summary_line(empty) == (
-        "graded 0: right 0, wrong 0, no_move 0, no_lean 0, no_data 0, no_baseline 0; "
-        "hit rate n/a (0 of 0); detected n/a (0 of 0); pending 0; fetch failed: US30, XAUUSD"
+        "graded 0: right 0, wrong 0, no_move 0, no_lean 0, no_data 0, no_baseline 0 (cells, from 0 alerts); "
+        "hit rate n/a (0 of 0); detected n/a (0 of 0); pending 0 cells from 0 alerts; fetch failed: US30, XAUUSD"
     )
+    cumulative = {"since": lg.LEAN_METHOD_SINCE_UTC, "right": 5, "wrong": 8, "alerts": 13}
+    with_total = lg.format_summary_line(empty, cumulative)
+    assert with_total.endswith("pending 0 cells from 0 alerts; since 2026-10-22, detected: right 5, wrong 8 "
+                               "(cells, from 13 alerts); fetch failed: US30, XAUUSD")
+    assert "all time" not in with_total
+
+
+# --- 2026-12-15 (next-fixes): the summary counts alerts as well as cells, plus a total since the lean cutover ---
+
+def test_one_alert_is_four_cells_and_pending_alerts_are_counted():
+    conn = store.get_connection(":memory:")
+    leans = [{"symbol": "XAUUSD", "lean": "buy"}, {"symbol": "US30", "lean": "sell"}]
+    _alert(conn, _t(12, 30), _t(12, 30), leans)
+    for minute in (40, 45):                                          # later than the last bar: pending
+        _alert(conn, _t(18, minute), _t(18, minute), leans)
+    bars = _flat_bars(_t(12, 30), _t(12, 40))
+    result = lg.grade_pending_alerts(conn, ["US30", "XAUUSD"], BASELINES, FakeFetch({"XAUUSD": bars, "US30": bars}),
+                                     NOW, resolve=_resolve)
+    assert (result["written"], result["written_alerts"]) == (4, 1)
+    assert (result["pending"], result["pending_alerts"]) == (8, 2)
+    line = lg.format_summary_line(result)
+    assert line.startswith("graded 4: ")
+    assert "(cells, from 1 alert)" in line and "pending 8 cells from 2 alerts" in line
+
+
+def _stored(conn: sqlite3.Connection, detected: dt.datetime, *cells: tuple[str, str, str]) -> None:
+    """One alert detected at `detected` with stored (symbol, anchor, verdict) grades."""
+    alert_id = _alert(conn, detected, detected, [{"symbol": "XAUUSD", "lean": "buy"}])
+    for symbol, anchor, verdict in cells:
+        store.record_grade(conn, lg.Grade(
+            alert_id=alert_id, symbol=symbol, anchor=anchor, window_minutes=5, lean="buy", anchor_utc=detected,
+            p0=1.0, p_end=2.0, move=1.0, baseline=0.5, baseline_multiple=1.0, moved=True, verdict=verdict), detected)
+
+
+def test_cumulative_is_detection_anchored_and_excludes_alerts_before_the_cutover():
+    conn = store.get_connection(":memory:")
+    cutover = lg.LEAN_METHOD_SINCE_UTC
+    assert cutover == dt.datetime(2026, 10, 22, 11, 13, 19, tzinfo=UTC)
+    _stored(conn, cutover - dt.timedelta(seconds=1), ("XAUUSD", "detected", "right"), ("US30", "detected", "right"))
+    _stored(conn, cutover, ("XAUUSD", "detected", "right"), ("US30", "detected", "wrong"),
+            ("XAUUSD", "published", "right"))
+    _stored(conn, cutover + dt.timedelta(days=9), ("XAUUSD", "detected", "wrong"), ("US30", "detected", "no_move"))
+    _stored(conn, cutover + dt.timedelta(days=10), ("XAUUSD", "published", "right"), ("XAUUSD", "detected", "no_lean"))
+    before = conn.total_changes
+    assert lg.cumulative_since_cutover(conn) == {"since": cutover, "right": 1, "wrong": 2, "alerts": 2}
+    assert conn.total_changes == before
+
+
+def test_cumulative_without_grades_is_zero():
+    conn = store.get_connection(":memory:")
+    empty = {"since": lg.LEAN_METHOD_SINCE_UTC, "right": 0, "wrong": 0, "alerts": 0}
+    assert lg.cumulative_since_cutover(conn) == empty
+    _alert(conn, _t(12, 30, day=3), _t(12, 30, day=3), [])
+    assert lg.cumulative_since_cutover(conn) == empty
+    conn.execute("DROP TABLE shock_alert_grades")                    # pre-B10 DB
+    assert lg.cumulative_since_cutover(conn) == empty
 
 
 # --- read-only loaders ---------------------------------------------------------------------

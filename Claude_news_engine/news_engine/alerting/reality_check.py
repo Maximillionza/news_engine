@@ -61,7 +61,7 @@ def run_reality_check(
         fetch_bars = minute_bars.fetch_bars
 
     grading = lean_grading.grade_pending_alerts(conn, symbols, baselines_by_symbol, fetch_bars, now)
-    summary_line = lean_grading.format_summary_line(grading)
+    summary_line = lean_grading.format_summary_line(grading, lean_grading.cumulative_since_cutover(conn))
     store.record_grading_run(conn, now, "weekly", grading["counts"], summary_line)
 
     counts: dict = {"checked": 0, "mismatches": 0, "no_price_data": 0}

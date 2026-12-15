@@ -45,6 +45,11 @@ VERDICTS: tuple[str, ...] = ("right", "wrong", "no_move", "no_lean", "no_data", 
 PENDING_MARGIN = dt.timedelta(minutes=10)
 # Guards the bar fetch range against a garbage publication stamp; live lag never exceeds 465 min (2026-10-28).
 MAX_PUBLICATION_LAG = dt.timedelta(days=7)
+# Start of the cumulative total in the summary line: the B7 deploy restart (docs/feature-inventory-2026-09-11.md,
+# "Change date"), which completed the current lean method. B2 (live 2026-10-21, no exact restart recorded) added
+# polarity, country and US link to the lean; B7 stopped follow-ups of an incident from adding a new lean. Alerts
+# detected earlier were leaned by another method, so they are left out of the total (their grades stay stored).
+LEAN_METHOD_SINCE_UTC = dt.datetime(2026, 10, 22, 11, 13, 19, tzinfo=UTC)
 _WINDOW = dt.timedelta(minutes=GRADE_WINDOW_MINUTES)
 _LEANS = ("buy", "sell")
 
@@ -221,8 +226,29 @@ def _pct(right: int, n: int) -> str:
     return f"{right / n * 100:.1f}%" if n else "n/a"
 
 
-def format_summary_line(result: dict) -> str:
-    """The one-line job/health summary; verdict counts sum both anchors, plus the detection-anchored hit rate."""
+def _alerts(count: int) -> str:
+    return f"{count} alert" if count == 1 else f"{count} alerts"
+
+
+def cumulative_since_cutover(conn: sqlite3.Connection) -> dict:
+    """
+    Stored detection-anchored results of alerts detected at or after LEAN_METHOD_SINCE_UTC, read-only:
+    {"since", "right", "wrong" (cells: alert x symbol), "alerts" (distinct alerts with a right or wrong cell)}.
+    """
+    ids = [a.id for a in store.list_all_alerts(conn) if _utc(a.detected_at_utc) >= LEAN_METHOD_SINCE_UTC]
+    scored = [grade for grades in store.list_grades(conn, ids).values() for grade in grades
+              if grade["anchor"] == "detected" and grade["verdict"] in ("right", "wrong")]
+    right = sum(grade["verdict"] == "right" for grade in scored)
+    return {"since": LEAN_METHOD_SINCE_UTC, "right": right, "wrong": len(scored) - right,
+            "alerts": len({grade["alert_id"] for grade in scored})}
+
+
+def format_summary_line(result: dict, cumulative: Optional[dict] = None) -> str:
+    """
+    The one-line job/health summary of this run. Counts are cells (alert x symbol x anchor), so the number of
+    alerts behind them is stated too. Verdict counts sum both anchors, plus the detection-anchored hit rate.
+    `cumulative` (cumulative_since_cutover) appends the dated detection-anchored total; None leaves it out.
+    """
     overall = result["counts"]["overall"]
     totals = {key: sum(overall[a][key] for a in overall) for key in ("right", "wrong", *VERDICTS[2:])}
     n = totals["right"] + totals["wrong"]
@@ -230,10 +256,14 @@ def format_summary_line(result: dict) -> str:
     line = (
         f"graded {result['written']}: right {totals['right']}, wrong {totals['wrong']}, "
         f"no_move {totals['no_move']}, no_lean {totals['no_lean']}, no_data {totals['no_data']}, "
-        f"no_baseline {totals['no_baseline']}; hit rate {_pct(totals['right'], n)} ({totals['right']} of {n}); "
+        f"no_baseline {totals['no_baseline']} (cells, from {_alerts(result['written_alerts'])}); "
+        f"hit rate {_pct(totals['right'], n)} ({totals['right']} of {n}); "
         f"detected {_pct(detected['right'], detected['n'])} ({detected['right']} of {detected['n']}); "
-        f"pending {result['pending']}"
+        f"pending {result['pending']} cells from {_alerts(result['pending_alerts'])}"
     )
+    if cumulative is not None:
+        line += (f"; since {cumulative['since']:%Y-%m-%d}, detected: right {cumulative['right']}, "
+                 f"wrong {cumulative['wrong']} (cells, from {_alerts(cumulative['alerts'])})")
     if result.get("fetch_failed"):
         line += "; fetch failed: " + ", ".join(sorted(result["fetch_failed"]))
     return line
@@ -256,8 +286,9 @@ def grade_pending_alerts(
     """
     Grades every (alert, symbol, anchor) cell not yet stored and due. Bars are fetched once per symbol, from the
     earliest due anchor minute to now (no fetch when nothing is due or the symbol has no mapping). Returns
-    {"written", "pending", "already_present", "fetch_failed": {symbol: error}, "counts": summarize_grades(written)};
-    on a dry run "written" counts the rows that would be written and nothing is stored.
+    {"written", "pending", "already_present", "fetch_failed": {symbol: error}, "counts": summarize_grades(written)}
+    in cells, plus "written_alerts" and "pending_alerts", the distinct alerts behind the first two (an alert can be
+    in both). On a dry run "written" counts the rows that would be written and nothing is stored.
     """
     now = _utc(now)
     resolve = resolve or _resolve_dukascopy
@@ -266,6 +297,7 @@ def grade_pending_alerts(
     times = {(alert.id, anchor): anchor_time(alert, anchor) for alert in alerts for anchor in ANCHORS}
     result: dict = {"written": 0, "pending": 0, "already_present": 0, "fetch_failed": {}}
     written: list[Grade] = []
+    pending_ids: set[int] = set()
 
     # Phase 1: one fetch per symbol that has due, timed cells. feeds[symbol] = (opens or None, last bar or None).
     feeds: dict[str, tuple[Optional[dict[dt.datetime, float]], Optional[dt.datetime]]] = {}
@@ -304,6 +336,7 @@ def grade_pending_alerts(
                 when = times[(alert.id, anchor)]
                 if is_pending(when, last_bar, now):
                     result["pending"] += 1
+                    pending_ids.add(alert.id)
                     continue
                 grade = grade_cell(alert.id, symbol, anchor, when, stored_lean(alert, symbol), opens,
                                    baselines_by_symbol.get(symbol, {}))
@@ -318,6 +351,8 @@ def grade_pending_alerts(
             conn.commit()
 
     result["written"] = len(written)
+    result["written_alerts"] = len({grade.alert_id for grade in written})
+    result["pending_alerts"] = len(pending_ids)
     result["counts"] = summarize_grades(written)
     return result
 
