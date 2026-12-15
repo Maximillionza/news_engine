@@ -17,7 +17,7 @@ AS_OF = WHEN - dt.timedelta(hours=40)
 ROW_KEYS = {"event_title", "event_time_utc", "forecast", "actual", "forecast_text", "actual_text", "status",
             "tier1_tracked", "nowcast_as_of_utc", "pre_news_period", "tier1", "news", "combined", "detail",
             "impact", "impact_effective", "impact_inferred", "impact_bucket", "agreement", "tier1_tier",
-            "news_call", "news_no_call_reason", "news_low_trust", "odds"}
+            "news_call", "news_no_call_reason", "news_low_trust", "odds", "direction_notes"}
 CALL_KEYS = {"predicted", "surprise", "verdict", "miss", "leans", "note", "kind", "implied", "direction_word"}
 DETAIL_KEYS = {"forecast_text", "nowcast_value", "nowcast_as_of_utc", "tier1_surprise", "news_lean", "news_scale",
                "news_surprise", "combined_surprise", "weights", "hand_logged", "news_article_count", "brent"}

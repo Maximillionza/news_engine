@@ -110,6 +110,15 @@ export function relevanceMagnitudeNoteTemplate(vm) {
   </div>`;
 }
 
+// One label above every direction on the card (essence, article, Tier 1, trend), which all stay as computed.
+export function directionNoteTemplate(symbol, note) {
+  if (!note) return html``;
+  return html`<div class="direction-note">
+    ⚠ ${symbol}: ${note}
+    <div class="meta-text-sm">On past growth releases this symbol did not follow the engine's direction reliably. The calls below are shown as computed.</div>
+  </div>`;
+}
+
 export function printPredictionTemplate(vm) {
   if (!vm) return html``;
   return html`<div class="print-prediction">
@@ -156,6 +165,11 @@ export function otherEventRelevanceMagnitudeMarkerTemplate(label) {
   return html`<span class="other-event-relevance-magnitude">⚠ ${label}</span>`;
 }
 
+export function otherEventDirectionNoteMarkerTemplate(note) {
+  if (!note) return html``;
+  return html`<span class="other-event-direction-note">⚠ ${note}</span>`;
+}
+
 export function essenceArticleTemplate(vm) {
   const essenceHtml = vm.essence.pending
     ? html`<span class="other-event-pending">Essence: Pending</span>`
@@ -170,6 +184,7 @@ function otherEventRowTemplate(row) {
   return html`<div class="other-event-row">
     <span class="other-event-title">${row.title}${row.whenLabel ? html` <span class="meta-text-sm">(${formatEventDateTime(row.whenLabel)})</span>` : html``}</span>
     ${essenceArticleTemplate(row.essenceArticle)}
+    ${otherEventDirectionNoteMarkerTemplate(row.directionNote)}
     ${otherEventTier1MarkerTemplate(row.tier1Marker)}
     ${otherEventTier1OddsMarkerTemplate(row.tier1Odds)}
     ${otherEventTier1ConflictMarkerTemplate(row.hasConflict)}
@@ -250,6 +265,7 @@ export function cardTemplate(vm, flipHandlers) {
           </div>
           <div class="pending">${vm.pendingHeading}<br>
             <span class="meta-text">${formatEventDateTime(vm.eventTimeUtc)}</span></div>
+          ${directionNoteTemplate(vm.symbol, vm.directionNote)}
           ${articlePredictionTemplate(vm.articlePrediction)}${articlePredictionConflictTemplate(vm.articlePredictionConflict)}
           ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1OddsTemplate(vm.tier1Odds)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
           ${printPredictionTemplate(vm.printPrediction)}${kalshiReadTemplate(vm.kalshiRead)}${trendSignalTemplate(vm.trendSignal)}
@@ -273,6 +289,7 @@ export function cardTemplate(vm, flipHandlers) {
           <h3 class="symbol-flip-trigger" data-symbol="${vm.symbol}" title="Click for why this call changed" role="button" tabindex="0" @click=${() => flipHandlers.onFlipClick(vm.symbol, undefined, vm.eventTitle)} @keydown=${(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flipHandlers.onFlipClick(vm.symbol, undefined, vm.eventTitle); } }}>${vm.symbol}</h3>
           <button class="remove-btn" @click=${() => flipHandlers.onRemoveClick(vm.symbol)}>Remove</button>
         </div>
+        ${directionNoteTemplate(vm.symbol, vm.directionNote)}
         ${vm.justReleased ? html`<div class="just-released ${vm.dirClass}">🎯 Just released — ${vm.directionLabel} ${vm.pct}%</div>` : html``}
         ${vm.hasPreviousChange ? unsafeHTML(buildDiffStripHtml(vm.prevDirection, vm.prevProbability, vm.direction, vm.probability)) : html``}
         <div class="gauge-row">${unsafeHTML(gaugeSvg(vm.pct, vm.direction))}

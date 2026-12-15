@@ -215,6 +215,7 @@ export function buildOtherEventRowViewModel(e, symbolForCard, includeWhenLabel) 
     downgradeDisplayedConfidence: e.tier1_confidence_downgrade?.displayed_confidence ?? null,
     hasRelevanceMagnitudeNote: !!buildRelevanceMagnitudeNoteViewModel(e.relevance_magnitude_note),
     relevanceMagnitudeNoteLabel: buildRelevanceMagnitudeNoteViewModel(e.relevance_magnitude_note)?.label ?? null,
+    directionNote: e.direction_note ?? null,
   };
 }
 
@@ -303,6 +304,7 @@ export function buildCardViewModel(symbolEntry, uiState = {}) {
       pendingHeading: hasAnySignal ? `Awaiting essence score: ${next.event_title}` : `Awaiting: ${next.event_title}`,
       eventTitle: next.event_title,
       eventTimeUtc: next.event_time_utc,
+      directionNote: next.direction_note ?? null,
       articlePrediction,
       articlePredictionConflict: articlePrediction ? null : buildArticlePredictionConflictViewModel(next.article_prediction_conflict),
       tier1Prediction,
@@ -328,6 +330,7 @@ export function buildCardViewModel(symbolEntry, uiState = {}) {
   return {
     symbol, isPending: false,
     eventTitle: next.event_title, eventTimeUtc: next.event_time_utc,
+    directionNote: next.direction_note ?? null,
     direction: next.direction, pct, dirClass, directionLabel: directionLabel(next.direction), probability: next.probability,
     justReleased,
     hasPreviousChange,

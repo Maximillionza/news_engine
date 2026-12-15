@@ -38,6 +38,7 @@ from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from data_layer.direction_evidence import direction_note_suffix
 from scoring.backtest_store import (
     get_connection, get_predictions_awaiting_outcome, record_outcome, record_dismissal,
 )
@@ -162,7 +163,8 @@ def main():
         print(f"{len(awaiting)} prediction(s) awaiting outcome confirmation:\n")
         for p in awaiting:
             print(f"  {p.instrument} / {p.event_title} ({p.event_time_utc}) — "
-                  f"predicted {p.direction.upper()} {p.probability:.0%}, "
+                  f"predicted {p.direction.upper()} {p.probability:.0%}"
+                  f"{direction_note_suffix(p.event_title, p.instrument)}, "
                   f"{p.confidence:.0%} confidence, {p.article_count} articles")
 
         if list_only:
@@ -174,7 +176,8 @@ def main():
         print("otherwise a stale prediction sits in this queue forever.\n")
         for p in awaiting:
             print(f"--- {p.instrument} / {p.event_title} ({p.event_time_utc}) ---")
-            print(f"    predicted: {p.direction.upper()} {p.probability:.0%}")
+            print(f"    predicted: {p.direction.upper()} {p.probability:.0%}"
+                  f"{direction_note_suffix(p.event_title, p.instrument)}")
             suggestion = suggestions.get((p.event_title, p.instrument, p.event_time_utc))
             if suggestion is not None:
                 print(f"    {suggestion.note}")

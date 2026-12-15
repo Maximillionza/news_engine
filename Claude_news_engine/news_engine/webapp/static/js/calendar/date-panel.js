@@ -28,7 +28,8 @@ export function callLineTemplate(symbol, call) {
         return html`<div style="font-size:12px">📊 ${call.print_prediction.direction} <span class="${confidenceColorClass(pct)}">(${pct}% conf.)</span></div>`;
       })()
     : html``;
-  return html`<div class="date-panel-call">${symbol}: ${essenceLine}${articleLine}${printLine}</div>`;
+  const note = call.direction_note ? ` (${call.direction_note})` : "";
+  return html`<div class="date-panel-call">${symbol}${note}: ${essenceLine}${articleLine}${printLine}</div>`;
 }
 
 export function eventTemplate(e) {

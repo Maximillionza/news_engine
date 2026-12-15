@@ -38,6 +38,7 @@ from webapp.conflict import compute_tier1_sentiment_conflict
 from data_layer.tier1_events import tier1_row_tier
 from webapp.tier1_odds_view import odds_payload
 from data_layer.event_title_mapping import resolve_methodology_label
+from data_layer.direction_evidence import direction_note
 from data_layer.subject_rules import news_low_trust
 from data_layer.event_symbol_relevance import get_relevance, RelevanceStatus
 from data_layer.event_symbol_magnitude import get_magnitude, MagnitudeTier
@@ -523,6 +524,7 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
                 "tier1_confidence_downgrade": tier1_confidence_downgrade,
                 "relevance_magnitude_note": relevance_magnitude_note,
                 "news_low_trust": news_low_trust(event["title"]),   # FIX B1: News = article tone, not policy stance
+                "direction_note": direction_note(event["title"], ticker),   # label only, every direction above is as stored
             })
 
         for time_key, predictions_by_title in accumulator_predictions_by_time_and_title.items():

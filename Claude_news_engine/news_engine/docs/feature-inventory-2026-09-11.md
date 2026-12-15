@@ -318,6 +318,22 @@ Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged an
 | After 20 accumulator runs in a rolling 24 h the floor between runs is 1 hour, was 3. The final hour stays exempt (every 5 minutes) and every sleep still ends at the start of the next final window. Diagnosis: all 13 release minutes since 2026-11-08 had 5-6 three-hour sleeps in the 24 h before them. Simulated cost: about 20% more runs a day (median 20 to 24) | Built on branch, not live | `scoring/backtest_accumulator.py` (`BUDGET_FALLBACK_INTERVAL_SECONDS`) |
 | Alpha Vantage article reserves | **Not built** (2026-12-15) | A live test showed `NEWS_SENTIMENT` is a Premium endpoint that refuses free keys, so a reserve would never be used |
 
+### 2q. "Direction unproven" label: US30 on growth releases (owner approved 2026-12-15)
+
+Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged and not live**. Deploy needs a webapp restart only.
+
+The engine reads strong growth data as bad for US30. Measured on 2026 releases, US30 moved that way 19 times in 32 (95% interval 42-74%), and 6 in 13 when the move was larger than usual. That is not enough to trust the rule and not enough to flip it, so the direction is shown exactly as before with a label beside it. Display only: stored directions, grading, the 70/30 weights and gold are unchanged. Review when growth releases with a larger-than-usual US30 move reach about 40.
+
+Labelled titles: Advance GDP q/q, Prelim GDP q/q, Final GDP q/q, GDP q/q, Retail Sales m/m, Core Retail Sales m/m, ISM Manufacturing PMI, ISM Services PMI, Prelim UoM Consumer Sentiment. US30 only: the other indices were not measured.
+
+| Feature | Status | Where |
+|---|---|---|
+| One list of titles, the symbol and the label; a test fails when a newly mapped title is in neither that list nor the not-growth list | Built on branch, not live | `data_layer/direction_evidence.py`, `tests/test_direction_evidence.py` |
+| Dashboard card (both branches, other-event rows, card back), calendar date panel, History row, "why" panel and legend | Built on branch, not live | `webapp/predictions_service.py`, `webapp/app.py`, `webapp/static/js/` (`dashboard/`, `calendar/date-panel.js`, `history/table.js`) |
+| Stats Tier 1 and News rows, next-release card, Market reaction implied leans. The leaderboard shows no direction, so it has no label | Built on branch, not live | `webapp/static/js/stats/rows.js`, `stats/reaction.js` |
+| Command-line lists that print a US30 direction | Built on branch, not live | `scripts/confirm_backtest_outcomes.py`, `scripts/run_manual_sentiment_check.py` |
+| Telegram | No change needed | No Telegram message carries a release direction |
+
 ---
 
 ## 3. Real accuracy, as of this review (not claimed, pulled live from `scoring/backtest_log.db`)

@@ -291,6 +291,7 @@ def get_calendar_for_date(date_str: str):
                     "probability": latest.probability if latest else None,
                     "article_prediction": article_prediction,
                     "print_prediction": print_prediction,
+                    "direction_note": direction_note(event["title"], ticker),
                 }
 
         result_events.append({
@@ -367,6 +368,7 @@ def get_article_prediction_history_route(symbol: str):
             }
             for r in runs
         ],
+        "direction_note": direction_note(event_title, symbol.strip().upper()),
     })
 
 
@@ -385,6 +387,7 @@ def get_print_call_history():
                 "source": r.source,
                 "tier1_conflict": r.tier1_conflict,
                 "tier1_prediction": r.tier1_prediction,
+                "direction_note": direction_note(r.event_title, r.instrument),
             }
             for r in rows
         ],
@@ -396,6 +399,7 @@ def get_print_call_history():
 from typing import Mapping  # noqa: E402
 from alerting import lean_grading  # noqa: E402
 from config.settings import LOCAL_TZ  # noqa: E402
+from data_layer.direction_evidence import direction_note, direction_notes  # noqa: E402
 from data_layer.subject_rules import news_low_trust  # noqa: E402
 
 # B10 (2026-10-28) K13: the tab takes SAST calendar days, inclusive. Default: today and the 6 days before.
@@ -581,6 +585,7 @@ def _stats_row_dict(r):
         "agreement": r.agreement, "tier1_tier": r.tier1_tier, "news_call": r.news_call,
         "news_no_call_reason": r.news_no_call_reason, "news_low_trust": r.news_low_trust,
         "odds": _odds_dict(r.odds),
+        "direction_notes": direction_notes(r.event_title, stats_service.TRACKED_SYMBOLS),   # keyed like the leans
     }
 
 
@@ -658,13 +663,14 @@ def _leaderboard_row_dict(r):
     }
 
 
-def _reaction_release_dict(r):
+def _reaction_release_dict(r, instrument):
     return {
         "event_time_utc": r["event_time_utc"], "move": r["move"], "move_pct": r["move_pct"],
         "threshold": r["threshold"], "reaction": r["reaction"], "lean": r["lean"], "credit": r["credit"],
         "cluster_size": r["cluster_size"], "hidden_in_cluster": r["hidden_in_cluster"],
         "cluster": [{"event_title": m["event_title"], "lean": m["lean"], "credit": m["credit"],
-                     "impact_effective": m["impact_effective"]} for m in r["cluster"]],
+                     "impact_effective": m["impact_effective"],
+                     "direction_note": direction_note(m["event_title"], instrument)} for m in r["cluster"]],
         "engine_call": (None if r["engine_call"] is None
                         else {"method": r["engine_call"]["method"], "verdict": r["engine_call"]["verdict"]}),
         "note": r["note"],
@@ -715,7 +721,8 @@ def get_reaction_releases():
         payload = reaction_service.build_event_releases(
             dash, bt, instrument, event, _impacts_arg(), _int_arg("year"), _int_arg("month"))
     return jsonify({"event_title": payload["event_title"], "instrument": payload["instrument"],
-                    "releases": [_reaction_release_dict(r) for r in payload["releases"]]})
+                    "direction_note": direction_note(payload["event_title"], payload["instrument"]),
+                    "releases": [_reaction_release_dict(r, payload["instrument"]) for r in payload["releases"]]})
 
 
 @app.route("/api/stats/components/<metric>", methods=["GET"])

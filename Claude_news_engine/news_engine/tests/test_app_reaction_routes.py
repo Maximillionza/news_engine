@@ -32,10 +32,10 @@ ROW_KEYS = {"event_title", "impact_effective", "impact_inferred", "releases", "s
             "reaction", "hit", "avg_move_pct", "engine", "few"}
 RATE_KEYS = {"k", "n", "percent", "interval", "few"}
 ENGINE_KEYS = {"k", "n"}
-RELEASES_KEYS = {"event_title", "instrument", "releases"}
+RELEASES_KEYS = {"event_title", "instrument", "direction_note", "releases"}
 RELEASE_KEYS = {"event_time_utc", "move", "move_pct", "threshold", "reaction", "lean", "credit", "cluster_size",
                 "hidden_in_cluster", "cluster", "engine_call", "note"}
-CLUSTER_KEYS = {"event_title", "lean", "credit", "impact_effective"}
+CLUSTER_KEYS = {"event_title", "lean", "credit", "impact_effective", "direction_note"}
 ENGINE_CALL_KEYS = {"method", "verdict"}
 DISCLAIMERS = {
     "association": "Reaction is measured over 5 minutes against the 75th-percentile ordinary move for that "
@@ -210,14 +210,16 @@ def test_releases_serves_every_field_the_drilldown_renders(client):
     assert (apr["reaction"], apr["lean"], apr["credit"]) == ("sell", "sell", "solo_hit")
     assert (apr["cluster_size"], apr["hidden_in_cluster"], apr["note"]) == (1, 0, None)
     assert apr["cluster"] == [{"event_title": "CPI m/m", "lean": "sell", "credit": "solo_hit",
-                               "impact_effective": "High"}]
+                               "impact_effective": "High", "direction_note": None}]
     assert set(apr["engine_call"]) == ENGINE_CALL_KEYS
     assert apr["engine_call"] == {"method": "combined", "verdict": "right"}
 
     assert (mar["credit"], mar["cluster_size"], mar["hidden_in_cluster"]) == ("matched", 2, 0)
     assert mar["cluster"] == [
-        {"event_title": "CPI m/m", "lean": "sell", "credit": "matched", "impact_effective": "High"},
-        {"event_title": "Unemployment Claims", "lean": "buy", "credit": "overruled", "impact_effective": "Low"}]
+        {"event_title": "CPI m/m", "lean": "sell", "credit": "matched", "impact_effective": "High",
+         "direction_note": None},
+        {"event_title": "Unemployment Claims", "lean": "buy", "credit": "overruled", "impact_effective": "Low",
+         "direction_note": None}]
     assert mar["engine_call"] is None
 
     assert jan["credit"] == "solo_hit" and jan["cluster"][0]["impact_effective"] == "High"   # inferred, not Unrated
@@ -248,7 +250,8 @@ def test_releases_year_month_and_us30(client):
 
 
 def test_unknown_event_gives_an_empty_release_list_not_an_error(client):
-    assert _releases(client, "?event=Nope") == {"event_title": "Nope", "instrument": "XAUUSD", "releases": []}
+    assert _releases(client, "?event=Nope") == {
+        "event_title": "Nope", "instrument": "XAUUSD", "direction_note": None, "releases": []}
 
 
 # ---- 400s -------------------------------------------------------------------------------------------------------
