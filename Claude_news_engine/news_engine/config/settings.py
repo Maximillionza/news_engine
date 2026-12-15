@@ -447,8 +447,8 @@ EVENT_REGISTRY: dict[str, dict] = {
 #   - PPI, Core PPI -> CPI m/m, CPI y/y, Core CPI m/m, Core CPI y/y: tabs
 #     POC_CPI_Leading_Indicators (Tier 2, Guessing) and
 #     POC_PPI_Leading_Indicators (pass-through strength and lag secondary-
-#     sourced only). The timing lead that tab calls certain is wrong too: CPI
-#     came first in 9 of 10 cycles in 2026.
+#     sourced only). There is no timing lead either: CPI came first in 11 of
+#     12 cycles in 2026 (that tab claimed the opposite until 2026-12-15).
 #   - CPI m/m, Core CPI m/m -> Core PCE Price Index m/m: tab POC_Core_PCE
 #     downgraded same-month CPI to Tier 2 after its July 2026 test failed.
 #   - CB Consumer Confidence, Prelim UoM Consumer Sentiment -> Retail Sales

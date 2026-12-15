@@ -73,8 +73,8 @@ SECTIONS: dict[str, dict] = {
             "it) is context for reading a miss, not an input to the call. The research task never logs this title."
         ),
         "rejected": [
-            "PPI as a lead for CPI: the release-timing lead is certain, but the strength and lag of the pass-through "
-            "rest on a secondary source only (Tier 2).",
+            "PPI as a lead for CPI: there is no release-timing lead (CPI came first in 11 of 12 cycles in 2026), and "
+            "the strength and lag of the pass-through rest on a secondary source only (Tier 2).",
             "A single region's prices-paid print on its own: noisy; only the 5-district average is used.",
         ],
         "confidence": (
