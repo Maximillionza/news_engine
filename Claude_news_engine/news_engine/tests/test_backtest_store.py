@@ -570,6 +570,80 @@ def test_record_kalshi_read_replaces_an_old_single_strike_row_on_the_same_direct
     print("PASS\n")
 
 
+# --- 2026-12-15 (next-fixes): same direction, but the odds or the forecast moved ---
+
+_KX_EVENT = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+
+
+def _split_read(p_higher, p_in_line, p_lower, strike=0.2, direction="higher"):
+    return _FakeKalshiRead(
+        strike=strike, implied_direction=direction, open_interest=500.0,
+        implied_probability={"higher": p_higher, "in_line": p_in_line, "lower": p_lower}[direction],
+        p_higher=p_higher, p_in_line=p_in_line, p_lower=p_lower)
+
+
+def _written(*reads):
+    """Records the reads one hour apart in a fresh DB; returns what each call returned and the stored p_higher values."""
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.get_connection(Path(tmp) / "test.db")
+        start = dt.datetime(2026, 12, 14, 0, 0, tzinfo=UTC_TZ)
+        flags = [store.record_kalshi_read_if_changed(conn, "PPI m/m", _KX_EVENT, read, now=start + dt.timedelta(hours=i))
+                 for i, read in enumerate(reads)]
+        stored = [row["p_higher"] for row in conn.execute("SELECT p_higher FROM kalshi_reads ORDER BY id")]
+        conn.close()
+    return flags, stored
+
+
+def test_kalshi_read_small_move_or_identical_read_is_skipped():
+    print("=== backtest_store: same direction and strike, odds identical or moved 4 points -> no new row ===")
+    assert store.KALSHI_READ_MIN_CHANGE == 0.05
+    base = _split_read(0.60, 0.25, 0.15)
+    flags, _ = _written(base, _split_read(0.60, 0.25, 0.15), _split_read(0.64, 0.21, 0.15))
+    assert flags == [True, False, False]
+    print("PASS\n")
+
+
+def test_kalshi_read_five_point_move_is_written():
+    print("=== backtest_store: any one of the three odds moving exactly 5 points writes a row ===")
+    base = _split_read(0.60, 0.25, 0.15)
+    for moved in (_split_read(0.65, 0.22, 0.13), _split_read(0.58, 0.30, 0.12), _split_read(0.57, 0.23, 0.20),
+                  _split_read(0.55, 0.28, 0.17)):
+        flags, _ = _written(base, moved)
+        assert flags == [True, True], moved
+    print("PASS\n")
+
+
+def test_kalshi_read_changed_strike_is_written():
+    print("=== backtest_store: the same odds against a new forecast write a row; float noise in the strike does not ===")
+    base = _split_read(0.60, 0.25, 0.15, strike=0.3)
+    assert _written(base, _split_read(0.60, 0.25, 0.15, strike=0.2))[0] == [True, True]
+    assert _written(base, _split_read(0.60, 0.25, 0.15, strike=0.1 + 0.2))[0] == [True, False]
+    print("PASS\n")
+
+
+def test_kalshi_read_direction_flip_is_written_below_the_minimum_change():
+    print("=== backtest_store: a direction flip writes a row even when no odds moved 5 points ===")
+    flags, _ = _written(_split_read(0.41, 0.40, 0.19), _split_read(0.40, 0.41, 0.19, direction="in_line"))
+    assert flags == [True, True]
+    print("PASS\n")
+
+
+def test_kalshi_read_slow_drift_is_measured_from_the_last_stored_row():
+    print("=== backtest_store: several sub-5-point moves write one row once they total 5 from the last STORED row ===")
+    flags, stored = _written(*(_split_read(p, 0.85 - p, 0.15) for p in (0.60, 0.62, 0.64, 0.65, 0.67, 0.69, 0.70)))
+    assert flags == [True, False, False, True, False, False, True]
+    assert stored == [0.60, 0.65, 0.70]
+    print("PASS\n")
+
+
+def test_kalshi_read_without_odds_keeps_the_direction_only_rule():
+    print("=== backtest_store: a new read without the three-way odds is compared on direction only, whatever its strike ===")
+    plain = _FakeKalshiRead(strike=0.4, implied_direction="higher", implied_probability=0.9, open_interest=10.0)
+    assert _written(_split_read(0.60, 0.25, 0.15), plain)[0] == [True, False]
+    assert _written(plain, _split_read(0.60, 0.25, 0.15))[0] == [True, True]  # legacy row replaced once, as before
+    print("PASS\n")
+
+
 def test_kalshi_split_columns_are_added_to_an_old_database():
     print("=== backtest_store: an existing kalshi_reads table without the split columns gets them, old rows read as NULL ===")
     import sqlite3
@@ -1496,6 +1570,12 @@ if __name__ == "__main__":
     test_record_kalshi_read_if_changed_writes_first_read()
     test_record_kalshi_read_if_changed_skips_identical_direction()
     test_record_kalshi_read_if_changed_writes_on_direction_flip()
+    test_kalshi_read_small_move_or_identical_read_is_skipped()
+    test_kalshi_read_five_point_move_is_written()
+    test_kalshi_read_changed_strike_is_written()
+    test_kalshi_read_direction_flip_is_written_below_the_minimum_change()
+    test_kalshi_read_slow_drift_is_measured_from_the_last_stored_row()
+    test_kalshi_read_without_odds_keeps_the_direction_only_rule()
     test_record_kalshi_read_replaces_an_old_single_strike_row_on_the_same_direction()
     test_kalshi_split_columns_are_added_to_an_old_database()
     test_get_latest_kalshi_read_scoped_to_occurrence_not_title()
