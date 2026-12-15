@@ -28,7 +28,7 @@ from webapp.scheduler's, see that function for why): hourly baseline once
 an event enters its pre-event window, tighter (15min) the day of the
 event, tightest (5min) in the final hour. A rolling-24h budget of runs
 (DAILY_CHECK_BUDGET_THRESHOLD; see _RunCheck) throttles the hourly/day-of-event
-tiers back to a 3-hour floor when runs get too frequent; it limits run
+tiers back to a 1-hour floor when runs get too frequent; it limits run
 frequency, not Alpha Vantage credits. The final-hour tier is always exempt.
 An event more than POST_RELEASE_GRACE_MINUTES past its release sets no tier
 at all (2026-12-15). A calendar fetch refused by FF's shared cooldown (or any
@@ -133,18 +133,18 @@ FINAL_WINDOW_HOURS = 1
 # POST_RELEASE_GRACE_MINUTES after a release. See that constant's comment
 # in config/settings.py for the live bug this caused.
 
-# Run-frequency budget: hourly/day-of-event checking is a real, deliberate
-# increase in article-fetch volume (see module docstring). Once
-# DAILY_CHECK_BUDGET_THRESHOLD runs have happened in the last 24h, further
-# hourly/day-of-event checks back off to BUDGET_FALLBACK_INTERVAL_SECONDS
-# until the rolling window frees up again, rather than going fully silent.
+# Run-frequency budget: once DAILY_CHECK_BUDGET_THRESHOLD runs have happened in
+# the last 24h, hourly/day-of-event checks run no closer together than
+# BUDGET_FALLBACK_INTERVAL_SECONDS until the rolling window frees up again.
 # Never applied to FINAL_INTERVAL_SECONDS — missing the check right before a
-# release is worse than a little extra spend. This is NOT a guard on Alpha
-# Vantage's 25/day quota: check_log counts runs (fix-five, 2026-11-06) while
-# Alpha Vantage is fetched once per active event per run. The value 20 dates
-# from when it was sized as that quota less ~20%; the owner kept it.
+# release is worse than a little extra spend. The floor was 3 hours until
+# 2026-12-15 (owner approved): the 15-minute tier spends 20 runs in 5 hours, so
+# every release day sat in 3-hour gaps. At 1 hour it equals the hourly tier, so
+# only the 15-minute tier is slowed. This is NOT a guard on Alpha Vantage's
+# quota: check_log counts runs, not fetches (fix-five, 2026-11-06). The 20 was
+# once sized as that 25/day quota less ~20%; the owner kept it.
 DAILY_CHECK_BUDGET_THRESHOLD = 20
-BUDGET_FALLBACK_INTERVAL_SECONDS = 3 * 60 * 60
+BUDGET_FALLBACK_INTERVAL_SECONDS = 60 * 60
 
 # How many article contributions get attached to a recorded prediction as
 # "why did this call change" context (2026-08-17) — see
@@ -534,7 +534,7 @@ def compute_accumulator_interval_seconds(
     see DAILY_CHECK_BUDGET_THRESHOLD above for how it throttles the result.
     Whatever the tier, the loop wakes no later than the start of the next
     unresolved event's final window, so no sleep can carry it past a release
-    (2026-11-06: a 3-hour back-off at 10:36 UTC slept through a 13:30 UTC print).
+    (2026-11-06: the 3-hour back-off of the time, at 10:36 UTC, slept through a 13:30 UTC print).
     """
     if not events:
         return FAR_INTERVAL_SECONDS
@@ -905,7 +905,7 @@ def run_accumulator_iteration(instruments: list[str]) -> int:
             interval = compute_accumulator_interval_seconds(events, now=now, recent_check_count=recent_checks)
             # The budget stretched this sleep only if it beats the same call with no
             # checks counted. Interval size can't tell: the final-window cap can cut a
-            # back-off below 3 hours, and the far tier is over 3 hours with no budget involved.
+            # back-off below the floor, and the far tier is above it with no budget involved.
             if interval > compute_accumulator_interval_seconds(events, now=now):
                 print(f"[backtest_accumulator] check budget: {recent_checks} in the last 24h — backing off to {interval}s")
     except Exception as exc:  # noqa: BLE001 — the loop must survive any unhandled error

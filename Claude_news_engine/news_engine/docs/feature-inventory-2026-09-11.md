@@ -252,7 +252,7 @@ Rule: a news prediction for an occurrence exists only if it was scored strictly 
 
 ### 2k. Accumulator cadence — final-hour runs and past events (owner approved 2026-12-15, PPI day)
 
-Diagnosis: the final hour before a release got 2-3 runs (12:50, 13:10 UTC), not ~12, because every other 5-minute wake hit FF's shared 600 s fetch cooldown and dropped the run; and every released event of the week (FF never carries an actual) pinned the 15-minute tier until Sunday. The 20-runs/day budget and its 3-hour back-off are unchanged (owner decision; the softer back-off was not built). Deploy needs an accumulator restart and a webapp restart, outside the 12:30-14:00 UTC release window.
+Diagnosis: the final hour before a release got 2-3 runs (12:50, 13:10 UTC), not ~12, because every other 5-minute wake hit FF's shared 600 s fetch cooldown and dropped the run; and every released event of the week (FF never carries an actual) pinned the 15-minute tier until Sunday. The 20-runs/day budget and its 3-hour back-off are unchanged (owner decision; the softer back-off was not built then, see section 2p). Deploy needs an accumulator restart and a webapp restart, outside the 12:30-14:00 UTC release window.
 
 | Feature | Status | Where |
 |---|---|---|
@@ -308,6 +308,15 @@ Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged an
 | Market odds beside the Tier 1 calls, display only: hotter / in line / cooler against the forecast for the six Kalshi titles, CPI m/m and Core CPI m/m (Cleveland stays the graded call); above / below for NFP; odds only for Unemployment Rate. One-sided ladders show only the priced side and keep NO CALL. Re-stored when a probability moves 5 points or more | Built on branch, not live | `webapp/tier1_odds.py`, `webapp/tier1_odds_view.py`, `scripts/capture_tier1.py` (`run_odds`, `_capture_odds`), `scoring/backtest_store.py` (`record_tier1_odds`, `get_latest_tier1_odds_bulk`), `webapp/predictions_service.py` (`tier1_odds`), `dashboard/card-view-model.js`, `dashboard/card.js` |
 | Odds graded on their own Stats line: Brier score against the event's own base rate, "too few" under 20 prints, per event and pooled. Never part of Tier 1, News or Combined | Built on branch, not live | `webapp/stats_service.py` (`build_odds_score`, `OddsReading`), `webapp/app.py` (`odds`, `odds_all`), `stats/rows.js`, `stats/info.js` |
 | Odds rows are left out of every reader of calls: the dashboard call, history badge, conflict flag, Stats call of record, research CLI and all health checks | Built on branch, not live | `scoring/backtest_store.py`, `webapp/stats_service.py` (`_hand_logged_tier1_before`), `ops/health.py` (`_NOT_ODDS`) |
+
+### 2p. Softer run back-off (owner approved 2026-12-15)
+
+Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged and not live**. Deploy needs an accumulator restart.
+
+| Feature | Status | Where |
+|---|---|---|
+| After 20 accumulator runs in a rolling 24 h the floor between runs is 1 hour, was 3. The final hour stays exempt (every 5 minutes) and every sleep still ends at the start of the next final window. Diagnosis: all 13 release minutes since 2026-11-08 had 5-6 three-hour sleeps in the 24 h before them. Simulated cost: about 20% more runs a day (median 20 to 24) | Built on branch, not live | `scoring/backtest_accumulator.py` (`BUDGET_FALLBACK_INTERVAL_SECONDS`) |
+| Alpha Vantage article reserves | **Not built** (2026-12-15) | A live test showed `NEWS_SENTIMENT` is a Premium endpoint that refuses free keys, so a reserve would never be used |
 
 ---
 

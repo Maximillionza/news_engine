@@ -27,7 +27,7 @@ This is a **recommendation for how a consumer (dashboard UI, or a future automat
 | `feed_staleness_seconds` | Treat as | Rationale |
 |---|---|---|
 | < 3 hours | Fresh | Within the accumulator's own baseline hourly cadence once an event is active; normal operation. |
-| 3–24 hours | Aging — display a subtle staleness indicator | Plausible during a quiet week (`FAR_INTERVAL_SECONDS` = 12h baseline) or a budget-fallback backoff; not yet a reason to distrust a call, but worth a visual cue. |
+| 3–24 hours | Aging — display a subtle staleness indicator | Plausible during a quiet week (`FAR_INTERVAL_SECONDS` = 12h baseline); the accumulator's run budget no longer explains it (its back-off floor is 1h since 2026-12-15, was 3h). Not yet a reason to distrust a call, but worth a visual cue. |
 | > 24 hours | Stale — flag prominently, do not treat any newly-"pending"-turned-"resolved" transition as fresh news | Something has gone wrong with the sole live fetcher (scheduler thread died, repeated cooldown/429 collisions, or a genuine FF outage) and needs investigation before trusting any *new* directional call; already-recorded `prediction_runs`/`event_history` rows remain exactly as trustworthy as when they were written — staleness affects only what's NOT been re-checked since. |
 
 ## What this does not solve
