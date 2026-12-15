@@ -1141,4 +1141,5 @@ PREDICTIONS_RECENT_RESOLVED_RETENTION_DAYS = 7
 # Owner decision 2026-12-15: off. NEWS_SENTIMENT is a Premium endpoint (a live
 # test with a free key was refused), and no Alpha Vantage article was ever
 # scored. Set True only with a paid plan; the key alone no longer enables it.
+# (The manual scripts/seed_historical_data.py builds the source directly and ignores this.)
 ALPHA_VANTAGE_ENABLED = False
