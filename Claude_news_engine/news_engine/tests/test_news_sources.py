@@ -415,6 +415,140 @@ def test_av_fresh_within_forces_refetch_in_final_window():
     print("PASS\n")
 
 
+# --- 2026-12-15 (next-fixes): a good cached response outlives a refused or failed refetch, up to the TTL ---
+
+SINCE = T0 - dt.timedelta(hours=72)
+QUOTA = {"Information": f"rate limit reached for key {FAKE_KEY}"}
+
+
+def _av(final_window=False):
+    source = AlphaVantageNewsSource(api_key=FAKE_KEY)
+    if final_window:
+        source.fresh_within_s = AlphaVantageNewsSource.FINAL_WINDOW_FRESH_SECONDS
+    return source
+
+
+def _fetch_at(source, minutes, since=SINCE, seconds=0):
+    """(articles or None, error text or None, printed text) of one fetch `minutes` after T0."""
+    out = io.StringIO()
+    with patch.object(news_feed, "_utc_now", return_value=T0 + dt.timedelta(minutes=minutes, seconds=seconds)), \
+         contextlib.redirect_stdout(out):
+        try:
+            return source.fetch("", since), None, out.getvalue()
+        except RuntimeError as exc:
+            return None, str(exc), out.getvalue()
+
+
+def _spend_calls(count):
+    AlphaVantageNewsSource._calls_date = T0.date()
+    AlphaVantageNewsSource._calls_today = count
+
+
+def test_av_cap_spent_serves_good_cache_until_ttl():
+    print("=== AlphaVantageNewsSource: cap spent, 16-minute-old good cache in the final hour -> served, no request; past the TTL it raises ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        first, _, _ = _fetch_at(_av(), 0)
+        _spend_calls(AlphaVantageNewsSource.DAILY_CALL_CAP)
+        served, error, printed = _fetch_at(_av(final_window=True), 16)
+        assert error is None, error
+        assert [(a.title, a.published_utc) for a in served] == [(a.title, a.published_utc) for a in first]
+        assert served[0].published_utc == dt.datetime(2026, 12, 15, 8, 0, tzinfo=dt.timezone.utc)
+        assert "daily cap reached" in printed
+        assert _fetch_at(_av(final_window=True), 59, seconds=59)[1] is None
+        served, error, _ = _fetch_at(_av(final_window=True), 60)
+        assert served is None and "daily cap reached" in error
+        assert mock_requests.get.call_count == 1
+    print("PASS\n")
+
+
+def test_av_cap_spent_uncovered_since_still_raises():
+    print("=== AlphaVantageNewsSource: cap or reserve refusal with a cache that does not reach back far enough raises ===")
+    earlier = SINCE - dt.timedelta(hours=1)
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        for final_window, spent, text in ((True, 20, "daily cap reached"), (False, 15, "reserved for final-hour")):
+            AlphaVantageNewsSource.reset_shared_state()
+            _fetch_at(_av(), 0)
+            _spend_calls(spent)
+            served, error, _ = _fetch_at(_av(final_window), 16, since=earlier)
+            assert served is None and text in error, error
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
+def test_av_failed_refetch_keeps_and_serves_good_cache():
+    print("=== AlphaVantageNewsSource: a failed refetch serves the good articles, logs once without the key, is not repeated per event ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        _fetch_at(_av(), 0)
+        mock_requests.get.return_value = _payload_response(QUOTA)
+        served, error, printed = _fetch_at(_av(final_window=True), 16)
+        assert error is None, error
+        assert [a.title for a in served] == ["Producer prices rise"]
+        assert "Information" in printed and len(printed.strip().splitlines()) == 1, printed
+        assert FAKE_KEY not in printed
+        # Same run, next events: one with a later window, one slightly earlier but still covered. No second request.
+        for since in (SINCE + dt.timedelta(hours=5), SINCE):
+            served, error, printed = _fetch_at(_av(final_window=True), 16, since=since, seconds=5)
+            assert error is None and len(served) == 1 and printed == ""
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
+def test_av_failed_refetch_does_not_repeat_for_an_earlier_covered_window():
+    print("=== AlphaVantageNewsSource: the remembered failure also covers an event whose earlier window the good cache covers ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        _fetch_at(_av(), 0)
+        mock_requests.get.return_value = _payload_response(QUOTA)
+        _fetch_at(_av(final_window=True), 16, since=SINCE + dt.timedelta(hours=5))
+        assert len(_fetch_at(_av(final_window=True), 16, since=SINCE)[0]) == 1
+        assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
+def test_av_failed_refetch_retries_after_the_wait():
+    print("=== AlphaVantageNewsSource: the next final-hour attempt comes after fresh_within_s; a success replaces both entries ===")
+    AlphaVantageNewsSource.reset_shared_state()
+    with patch.object(news_feed, "requests") as mock_requests:
+        mock_requests.get.return_value = _one_article_response()
+        _fetch_at(_av(), 0)
+        mock_requests.get.return_value = _payload_response(QUOTA)
+        _fetch_at(_av(final_window=True), 16)
+        _fetch_at(_av(final_window=True), 31)                      # 900 s after the failure: still waiting
+        assert mock_requests.get.call_count == 2
+        mock_requests.get.return_value = _fake_response(
+            [{"title": "Fresh story", "time_published": "20261215T093000", "sentiment": 0.2}])
+        served, _, _ = _fetch_at(_av(final_window=True), 31, seconds=1)
+        assert mock_requests.get.call_count == 3
+        assert [a.title for a in served] == ["Fresh story"]
+        assert [a.title for a in _fetch_at(_av(final_window=True), 40)[0]] == ["Fresh story"]
+        assert mock_requests.get.call_count == 3
+    print("PASS\n")
+
+
+def test_av_failed_refetch_past_ttl_or_uncovered_raises_and_is_remembered():
+    print("=== AlphaVantageNewsSource: no usable good entry -> a failed refetch raises and is remembered, as before ===")
+    for minutes, since in ((61, SINCE), (16, SINCE - dt.timedelta(hours=1))):
+        AlphaVantageNewsSource.reset_shared_state()
+        with patch.object(news_feed, "requests") as mock_requests:
+            mock_requests.get.return_value = _one_article_response()
+            _fetch_at(_av(), 0)
+            mock_requests.get.return_value = _payload_response(QUOTA)
+            for _ in range(2):
+                served, error, _ = _fetch_at(_av(), minutes, since=since)
+                assert served is None and "Information" in error and FAKE_KEY not in error
+            assert mock_requests.get.call_count == 2
+            if minutes == 16:  # the good entry is still there for an event it covers
+                assert len(_fetch_at(_av(), minutes)[0]) == 1
+                assert mock_requests.get.call_count == 2
+    print("PASS\n")
+
+
 if __name__ == "__main__":
     test_no_key_raises_value_error()
     test_empty_query_maps_to_default_topics_not_sent_literally_empty()
@@ -435,4 +569,10 @@ if __name__ == "__main__":
     test_av_daily_cap_blocks_request()
     test_av_daily_cap_keeps_final_window_reserve()
     test_av_fresh_within_forces_refetch_in_final_window()
+    test_av_cap_spent_serves_good_cache_until_ttl()
+    test_av_cap_spent_uncovered_since_still_raises()
+    test_av_failed_refetch_keeps_and_serves_good_cache()
+    test_av_failed_refetch_does_not_repeat_for_an_earlier_covered_window()
+    test_av_failed_refetch_retries_after_the_wait()
+    test_av_failed_refetch_past_ttl_or_uncovered_raises_and_is_remembered()
     print("All news_sources tests passed.")

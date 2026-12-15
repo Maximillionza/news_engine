@@ -88,6 +88,13 @@ class AlphaVantageNewsSource:
         FINAL_WINDOW_RESERVE of those are held for final-hour callers
         (fresh_within_s set), so the day's hourly refetches cannot use up
         the calls the pre-release runs need.
+      - A good response outlives a refusal (next-fixes, 2026-12-15): when
+        the cap refuses a call, or a live refetch fails, the last good
+        response is served if it covers since_utc and is younger than
+        CACHE_TTL_SECONDS, never older; otherwise fetch() raises. Article
+        timestamps are left as published. Each case prints a line. A failed
+        refetch is remembered beside the good response, so the next attempt
+        waits the normal time (the TTL, or fresh_within_s when set).
     Alpha Vantage answers quota exhaustion, throttling and bad keys with
     HTTP 200 and no "feed" field; fetch() raises on that instead of
     returning [] (fetch_from_all_sources logs it per source). No error
@@ -126,8 +133,10 @@ class AlphaVantageNewsSource:
     # Alpha Vantage's non-data payload keys, in the order reported.
     _PAYLOAD_NOTICE_KEYS = ("Information", "Note", "Error Message")
 
-    # Process-wide state (see class docstring). topics -> entry dict with
-    # fetched_at, since_utc and either "articles" or "error".
+    # Process-wide state (see class docstring). topics -> {"good": entry,
+    # "failure": entry}, either may be absent. An entry has fetched_at,
+    # since_utc and "articles" (good) or "error" (failure, always newer than
+    # the good one: a success drops it).
     _cache: dict = {}
     _calls_date: Optional[dt.date] = None
     _calls_today: int = 0
@@ -152,16 +161,14 @@ class AlphaVantageNewsSource:
     def _redact(self, text: str) -> str:
         return text.replace(self.api_key, "***") if self.api_key else text
 
-    def _cached(self, topics: str, since_utc: dt.datetime, now: dt.datetime) -> Optional[dict]:
-        entry = type(self)._cache.get(topics)
-        if entry is None or entry["since_utc"] > since_utc:
-            return None
-        age = (now - entry["fetched_at"]).total_seconds()
-        if age >= self.CACHE_TTL_SECONDS:
-            return None
-        if self.fresh_within_s is not None and age > self.fresh_within_s:
-            return None
-        return entry
+    def _within_ttl(self, entry: Optional[dict], now: dt.datetime) -> bool:
+        return entry is not None and (now - entry["fetched_at"]).total_seconds() < self.CACHE_TTL_SECONDS
+
+    def _needs_no_retry(self, entry: Optional[dict], now: dt.datetime) -> bool:
+        """True while `entry` (a success or a failure) is too recent for another live attempt."""
+        if not self._within_ttl(entry, now):
+            return False
+        return self.fresh_within_s is None or (now - entry["fetched_at"]).total_seconds() <= self.fresh_within_s
 
     def _count_call(self, now: dt.datetime) -> None:
         cls = type(self)
@@ -185,23 +192,41 @@ class AlphaVantageNewsSource:
         """`limit` is ignored: every request asks for REQUEST_LIMIT items (2026-12-15)."""
         topics = query if query else self.DEFAULT_TOPICS
         now = _utc_now()
-        entry = self._cached(topics, since_utc, now)
-        if entry is not None:
-            if "error" in entry:
-                raise RuntimeError(f"{entry['error']} (cached from {entry['fetched_at']:%H:%M} UTC)")
-            return list(entry["articles"])
+        cached = type(self)._cache.setdefault(topics, {})
+        good, failure = cached.get("good"), cached.get("failure")
+        # The good entry, if it may be served at all: reaches back far enough and inside the TTL.
+        usable = good if self._within_ttl(good, now) and good["since_utc"] <= since_utc else None
 
-        self._count_call(now)  # raises past the cap, before any request
+        if usable is not None and (self._needs_no_retry(usable, now) or self._needs_no_retry(failure, now)):
+            return list(usable["articles"])
+        if usable is None and self._needs_no_retry(failure, now) and failure["since_utc"] <= since_utc:
+            raise RuntimeError(f"{failure['error']} (cached from {failure['fetched_at']:%H:%M} UTC)")
+
+        try:
+            self._count_call(now)  # raises past the cap, before any request
+        except RuntimeError as exc:
+            if usable is None:
+                raise
+            return self._serve_stale(usable, str(exc))
         try:
             articles = self._request(topics, since_utc)
         except Exception as exc:
             message = self._redact(str(exc))
             if not message.startswith("alpha_vantage_news:"):
                 message = f"alpha_vantage_news: request failed ({type(exc).__name__}: {message[:160]})"
-            type(self)._cache[topics] = {"fetched_at": now, "since_utc": since_utc, "error": message}
-            raise RuntimeError(message) from None  # no chained traceback: it may carry the URL
-        type(self)._cache[topics] = {"fetched_at": now, "since_utc": since_utc, "articles": articles}
+            cached["failure"] = {"fetched_at": now, "since_utc": since_utc, "error": message}
+            if usable is None:
+                raise RuntimeError(message) from None  # no chained traceback: it may carry the URL
+            return self._serve_stale(usable, message)
+        type(self)._cache[topics] = {"good": {"fetched_at": now, "since_utc": since_utc, "articles": articles}}
         return list(articles)
+
+    @staticmethod
+    def _serve_stale(entry: dict, reason: str) -> list[NewsArticle]:
+        """The good entry's articles, with one visible line saying why they are not newer. `reason` is redacted."""
+        print(f"[news_feed] WARNING: {reason}; serving {len(entry['articles'])} article(s) "
+              f"fetched {entry['fetched_at']:%H:%M} UTC")
+        return list(entry["articles"])
 
     def _request(self, topics: str, since_utc: dt.datetime) -> list[NewsArticle]:
         params = {
