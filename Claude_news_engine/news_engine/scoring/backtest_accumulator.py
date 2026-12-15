@@ -71,7 +71,7 @@ from config.settings import (
 )
 from data_layer.calendar_feed import (
     EconomicEvent, fetch_calendar, filter_relevant_events, events_in_pre_window,
-    _parse_numeric,
+    _parse_numeric, FetchCooldownError, MIN_FETCH_INTERVAL_SECONDS, get_last_successful_fetch_age_seconds,
     tick_of,
 )
 from data_layer.event_context import build_event_news_bundle
@@ -777,7 +777,23 @@ def _usable_cached_calendar(now: dt.datetime) -> Optional[tuple[float, list[Econ
     return age_seconds, all_events
 
 
+# 2026-12-15: after two restarts the cold-cache retries (a flat 15 minutes) landed inside the shared FF cooldown
+# twice, and nothing was scored for 37 minutes. A refusal is not an outage, so it retries this long after the cooldown
+# ends. Far shorter than webapp/scheduler.py's COOLDOWN_RETRY_PAD_SECONDS, so the accumulator gets that slot first.
+COOLDOWN_RETRY_PAD_SECONDS = 5
+_refused_by_cooldown: bool = False  # the last skipped cycle was an FF cooldown refusal, not a failed request
+
+
 def _fallback_interval_seconds() -> int:
+    """Sleep after a skipped cycle: until the FF cooldown ends if that is what refused it, never later than the tier."""
+    tier_seconds = _failed_fetch_interval_seconds()
+    if not _refused_by_cooldown:
+        return tier_seconds
+    remaining = max(0.0, MIN_FETCH_INTERVAL_SECONDS - (get_last_successful_fetch_age_seconds() or 0.0))
+    return min(tier_seconds, int(remaining) + COOLDOWN_RETRY_PAD_SECONDS)
+
+
+def _failed_fetch_interval_seconds() -> int:
     """
     Sleep after a failed cycle: the flat fallback, shortened to the tier the
     last cached calendar implies (any age; it only times the retry). A cold
@@ -816,7 +832,8 @@ def run_accumulator_cycle(
     calendar fetch failed and no cached calendar is usable (2026-12-15:
     see CALENDAR_CACHE_MAX_AGE_SECONDS).
     """
-    global _calendar_cache
+    global _calendar_cache, _refused_by_cooldown
+    _refused_by_cooldown = False
     now = now or dt.datetime.now(dt.timezone.utc)
     conn = get_connection(db_path)
     try:
@@ -836,6 +853,7 @@ def run_accumulator_cycle(
                     cache_note = f"cached calendar is {(now - _calendar_cache[0]).total_seconds():.0f}s old"
                 print(f"[backtest_accumulator] WARNING: calendar fetch failed ({exc}); {cache_note} "
                       f"(max {CALENDAR_CACHE_MAX_AGE_SECONDS}s) - cycle skipped, nothing scored")
+                _refused_by_cooldown = isinstance(exc, FetchCooldownError)
                 return None
             age_seconds, all_events = cached
             print(f"[backtest_accumulator] calendar fetch skipped ({type(exc).__name__}); "

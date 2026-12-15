@@ -319,6 +319,7 @@ Five additive nullable columns on `tier1_predictions`; no stored row is rewritte
 | Feature | Status | Where |
 |---|---|---|
 | After 20 accumulator runs in a rolling 24 h the floor between runs is 1 hour, was 3. The final hour stays exempt (every 5 minutes) and every sleep still ends at the start of the next final window. Diagnosis: all 13 release minutes since 2026-11-08 had 5-6 three-hour sleeps in the 24 h before them. Simulated cost: about 20% more runs a day (median 20 to 24) | Built 2026-12-15, awaiting deploy | `scoring/backtest_accumulator.py` (`BUDGET_FALLBACK_INTERVAL_SECONDS`) |
+| Accumulator retries when the shared calendar download limit ends: a cycle refused by the 600 s FF cooldown with no usable cached calendar now retries 5 s after the cooldown ends (never later than its tier), was a flat 15 minutes. After two restarts on 2026-12-15 that flat retry collided twice and nothing was scored for 37 minutes. A real failed download still waits 15 minutes | Built 2026-12-15, awaiting deploy | `scoring/backtest_accumulator.py` (`_fallback_interval_seconds`, `COOLDOWN_RETRY_PAD_SECONDS`), `tests/test_ff_cooldown_sharing.py` |
 | Alpha Vantage article reserves | **Not built** (2026-12-15) | A live test showed `NEWS_SENTIMENT` is a Premium endpoint that refuses free keys, so a reserve would never be used |
 
 #### "Direction unproven" label: US30 on growth releases

@@ -57,8 +57,14 @@ class _FakeResponse:
         }]
 
 
-def _simulate(tmp_path, webapp_first_wake: dt.datetime) -> list[dt.datetime]:
-    """Both loops from T-2h to T+45min; returns the instants the accumulator scored the event."""
+def _simulate(tmp_path, webapp_first_wake: dt.datetime, acc_first_wake: dt.datetime | None = None,
+              last_fetch: dt.datetime | None = None) -> list[dt.datetime]:
+    """
+    Both loops to T+45min, by default from T-2h; returns the instants the accumulator scored the event.
+    `last_fetch` is an FF download made before the loops start (a restart inside the cooldown).
+    """
+    if last_fetch is not None:
+        (tmp_path / ".last_ff_fetch_at").write_text(last_fetch.isoformat())
     clock = _Clock(webapp_first_wake)
     fake_dt = _fake_dt_module(clock)
     scored_at: list[dt.datetime] = []
@@ -94,7 +100,7 @@ def _simulate(tmp_path, webapp_first_wake: dt.datetime) -> list[dt.datetime]:
          patch.object(scheduler, "touch_heartbeat"):
         # Both loops start 2 h out and follow their own real tiers from there
         # (accumulator: 15-min day-of tier, then a wake at the final window's start).
-        queue = [(RELEASE - dt.timedelta(hours=2, minutes=-3), 0, "acc"), (webapp_first_wake, 1, "web")]
+        queue = [(acc_first_wake or RELEASE - dt.timedelta(hours=2, minutes=-3), 0, "acc"), (webapp_first_wake, 1, "web")]
         previous_events = None
         while queue:
             wake, tiebreak, who = heapq.heappop(queue)
@@ -133,3 +139,34 @@ def test_webapp_cooldown_retry_never_starves_the_accumulator(tmp_path, phase_min
     assert len(last_30) >= 4, last_30
     assert RELEASE - max(final_hour) <= dt.timedelta(minutes=6), max(final_hour)
     print("PASS\n")
+
+
+@pytest.mark.parametrize("hours_before", [2.6, 0.75])
+@pytest.mark.parametrize("web_lag_seconds", [-1, 0, 1])
+@pytest.mark.parametrize("fetch_age_seconds", [1, 60, 300, 428, 590])
+def test_restart_inside_the_cooldown_scores_as_soon_as_it_ends(
+        tmp_path, fetch_age_seconds, web_lag_seconds, hours_before):
+    """
+    2026-12-15: both processes restarted 428 s after the last FF download, with no cached calendar. The flat 15-minute
+    retry then collided with the webapp's own download, so nothing was scored for 37 minutes.
+    """
+    restart = RELEASE - dt.timedelta(hours=hours_before)
+    scored_at = _simulate(tmp_path, restart + dt.timedelta(seconds=web_lag_seconds), restart,
+                          last_fetch=restart - dt.timedelta(seconds=fetch_age_seconds))
+    cooldown_left = calendar_feed.MIN_FETCH_INTERVAL_SECONDS - fetch_age_seconds
+    # In the final hour the 5-minute tier may wake it earlier, never later; the slack is the runs' own time.
+    assert scored_at and (scored_at[0] - restart).total_seconds() <= cooldown_left + 5 + 2 * ACC_RUN_SECONDS, scored_at[:2]
+    final_hour = [t for t in scored_at if RELEASE - dt.timedelta(hours=1) <= t < RELEASE]
+    assert RELEASE - max(final_hour) <= dt.timedelta(minutes=6)
+
+
+def test_a_real_fetch_failure_still_waits_the_flat_fallback(tmp_path):
+    """Only a cooldown refusal retries early: an outage or a 429 must not be hammered."""
+    with patch.object(calendar_feed, "_LAST_FETCH_TIMESTAMP_FILE", tmp_path / ".last_ff_fetch_at"), \
+         patch.object(calendar_feed.requests, "get", side_effect=OSError("down")), \
+         patch.object(acc, "get_connection"), patch.object(acc, "touch_heartbeat") as heartbeat:
+        assert acc.run_accumulator_iteration(["XAUUSD"]) == acc.ACCUMULATOR_FALLBACK_INTERVAL_SECONDS
+        # The failed attempt started the cooldown, so the next try is a refusal and waits just for that.
+        refused = acc.run_accumulator_iteration(["XAUUSD"])
+        assert calendar_feed.MIN_FETCH_INTERVAL_SECONDS - 5 <= refused <= calendar_feed.MIN_FETCH_INTERVAL_SECONDS + 5
+    heartbeat.assert_not_called()
