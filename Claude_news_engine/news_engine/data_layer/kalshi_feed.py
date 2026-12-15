@@ -70,6 +70,7 @@ class KalshiStrike:
     yes_bid: float         # 0.0-1.0
     yes_ask: float         # 0.0-1.0; 0 means nobody is offering
     open_interest: float
+    strike_type: str = "greater"   # 'greater' = "above X" pays, 'greater_or_equal' = "at least X" pays
 
 
 @dataclass(frozen=True)
@@ -341,6 +342,8 @@ def get_ladder(series_ticker: str, ticketing: str, release_utc: dt.datetime) -> 
     Returns None when no event matches or the event has no open markets (no market = no call). Unlike
     get_market_read it does NOT swallow failures: an HTTP, JSON or response-shape error raises
     KalshiFetchError, because the capture reports an unreadable source as a skip, not as "no market".
+    A market whose strike_type is neither "above" nor "at least" is such an error too: the rule could not
+    know which side of the strike its price covers.
     """
     if ticketing not in LADDER_TICKETING:
         raise ValueError(f"ticketing={ticketing!r} is not valid -- must be one of: {', '.join(LADDER_TICKETING)}")
@@ -360,12 +363,16 @@ def get_ladder(series_ticker: str, ticketing: str, release_utc: dt.datetime) -> 
         )
         resp.raise_for_status()
         markets = resp.json().get("markets", [])
+        unknown = {m["strike_type"] for m in markets} - {"greater", "greater_or_equal"}
+        if unknown:
+            raise ValueError(f"unknown strike_type {sorted(map(str, unknown))} in {event_ticker}")
         strikes = [
             KalshiStrike(
                 strike=float(m["floor_strike"]),
                 yes_bid=float(m["yes_bid_dollars"]),
                 yes_ask=float(m["yes_ask_dollars"]),
                 open_interest=float(m["open_interest_fp"]),
+                strike_type=m["strike_type"],
             )
             for m in markets
         ]

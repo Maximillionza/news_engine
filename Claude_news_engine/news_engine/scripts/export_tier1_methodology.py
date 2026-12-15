@@ -179,8 +179,8 @@ SECTIONS: dict[str, dict] = {
         "titles": ["ISM Manufacturing PMI"],
         "rule": (
             "Market-implied tier, not researched. The call is the Kalshi KXISMPMI ladder, ticketed by the reference "
-            "month (the month before the release); its markets are \"greater or equal\" and are read as \"above\" "
-            "(outcomes step 0.1, so the difference is immaterial). The workbook's method below (the regional Federal "
+            "month (the month before the release); its markets are \"greater or equal\" (\"at least "
+            "X\"), so each strike is placed half a 0.1 step below X. The workbook's method below (the regional Federal "
             "Reserve manufacturing survey average that Yardeni Research says closely tracks the national PMI) is "
             "context for reading a miss, not an input. The research task never logs this title."
         ),
@@ -298,7 +298,11 @@ _INTRO = [
     "strike), made non-increasing in the strike by a running minimum. The implied median is where that curve "
     "crosses 50%: linear between the two strikes around the crossing, or the first strike at or below 50% for "
     "the discrete Fed Funds ladder (KXFED; rates move in 25 bp steps, so interpolating a priced hike would land "
-    "between two possible outcomes). The median is compared with the forecast with the same one-rounding-step "
+    "between two possible outcomes). Half-step correction (2026-12-15): figures are published in fixed steps (0.1, or "
+    "1K for NFP), so \"above X\" first pays at X + one step and is placed at X + half a step; \"at least X\" (KXISMPMI) "
+    "is placed at X - half a step; the discrete Fed Funds ladder is not moved. A release that already has a Kalshi "
+    "row without the correction keeps the old reading until it prints, stored rows are never rewritten, and a "
+    "corrected row says \"half-step corrected\" in its value. The median is compared with the forecast with the same one-rounding-step "
     "tolerance as the formula rule (hotter / in line / cooler), and each tracked instrument's direction comes "
     "from `market_lean` with the series' own surprise sign (higher = USD-bullish for all six). Confidence is "
     f"always \"{TIER1_MARKET_IMPLIED_CONFIDENCE}\" and the source is \"{TIER1_MARKET_IMPLIED_SOURCE}\". At "

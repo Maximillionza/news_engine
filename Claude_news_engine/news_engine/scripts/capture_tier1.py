@@ -51,7 +51,7 @@ from scripts.capture_nowcast_from_cleveland import run as run_cleveland  # noqa:
 from webapp.store import list_tracked_symbols  # noqa: E402
 from webapp.tier1_formula import SIDE_LABELS  # noqa: E402
 from webapp.tier1_market import (  # noqa: E402
-    MARKET_SERIES, NO_FORECAST, implied_key_in_value_text, market_call, record_market_calls,
+    MARKET_SERIES, NO_FORECAST, implied_key_in_value_text, market_call, record_market_calls, uses_legacy_strikes,
 )
 
 UTC = dt.timezone.utc
@@ -115,7 +115,8 @@ def run_market(dash_conn, bt_conn, now: dt.datetime, ladder_fetch: Optional[Ladd
         if ladder is None:
             summary["no_call"].append((title, release_iso, f"{NO_EVENT} ({series.series_ticker}, {series.ticketing})"))
             continue
-        call, reason = market_call(title, ladder, forecast)
+        call, reason = market_call(title, ladder, forecast,
+                                   legacy_strikes=uses_legacy_strikes(bt_conn, title, release))
         if reason == NO_FORECAST:
             # Same rule as the formula phase: no guessed neutral; alert only when the next run is too late.
             summary["tier1_pending"].append((title, release_iso, reason))

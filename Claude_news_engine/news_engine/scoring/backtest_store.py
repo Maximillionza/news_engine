@@ -1423,6 +1423,18 @@ def get_latest_tier1_prediction_for_occurrence(
     )
 
 
+def get_pre_release_tier1_values(
+    conn: sqlite3.Connection, event_title: str, event_time_utc: dt.datetime, source: str,
+) -> list[str]:
+    """The value text of every pre-release Tier 1 row of `source` for this occurrence, any instrument, oldest first."""
+    rows = conn.execute(
+        "SELECT value FROM tier1_predictions WHERE event_title = ? AND source = ? "
+        "AND julianday(event_time_utc) = julianday(?) AND julianday(logged_at_utc) <= julianday(event_time_utc) "
+        "ORDER BY id", (event_title, source, event_time_utc.isoformat()),
+    ).fetchall()
+    return [row["value"] for row in rows]
+
+
 _VALID_LATE_CHECK_REASONS = ("stale_call", "release_within_24h")
 
 

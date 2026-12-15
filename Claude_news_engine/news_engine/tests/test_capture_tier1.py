@@ -82,7 +82,7 @@ def test_market_series_cover_exactly_the_market_implied_titles():
 def test_dry_run_lists_both_tiers_and_creates_no_bt_db(tmp_path, capsys):
     # NFP 2026-11-06 13:30Z is 224.5 h after NOW, so this run uses the 240 h ceiling (192 h would leave it out).
     paths = _setup(tmp_path, [("Core PCE Price Index m/m", PCE_RELEASE, "0.3%"),
-                              ("Advance GDP q/q", GDP_RELEASE, "3.2%"),
+                              ("Advance GDP q/q", GDP_RELEASE, "3.4%"),
                               ("Non-Farm Employment Change", NFP_RELEASE, "50K")])
     calls: list = []
     code = ct.main(_args(paths, "--dry-run", window="240"), cleveland_fetch=_cleveland, ladder_fetch=_ladder_fetch(calls), now=NOW)
@@ -91,20 +91,20 @@ def test_dry_run_lists_both_tiers_and_creates_no_bt_db(tmp_path, capsys):
     assert "TIER1 Core PCE Price Index m/m XAUUSD: neutral (would write)" in out
     assert "TIER1 [market-implied] Advance GDP q/q XAUUSD: bullish (would write)" in out
     assert "TIER1 [market-implied] Non-Farm Employment Change XAUUSD: bearish (would write)" in out
-    assert "MARKET CALL Advance GDP q/q release 2026-10-29T12:30:00+00:00: implied 3.07353 (cooler than forecast)" in out
-    assert "MARKET CALL Non-Farm Employment Change release 2026-11-06T13:30:00+00:00: implied 70 (hotter than forecast)" in out
+    assert "MARKET CALL Advance GDP q/q release 2026-10-29T12:30:00+00:00: implied 3.12353 (cooler than forecast)" in out
+    assert "MARKET CALL Non-Farm Employment Change release 2026-11-06T13:30:00+00:00: implied 70.5 (hotter than forecast)" in out
     assert not paths[1].exists()
     assert sorted(c[:2] for c in calls) == [("KXGDP", "release_date"), ("KXPAYROLLS", "reference_month")]
 
 
 def test_live_run_writes_market_implied_rows_and_a_rerun_is_unchanged(tmp_path, capsys):
-    paths = _setup(tmp_path, [("Advance GDP q/q", GDP_RELEASE, "3.2%")])
+    paths = _setup(tmp_path, [("Advance GDP q/q", GDP_RELEASE, "3.4%")])
     assert ct.main(_args(paths), cleveland_fetch=_cleveland, ladder_fetch=_ladder_fetch(), now=NOW) == 0
     rows = _rows(paths[1])
     assert [(r["instrument"], r["predicted_direction"], r["source"], r["confidence"]) for r in rows] == [
         ("US30", "bullish", TIER1_MARKET_IMPLIED_SOURCE, "Likely"),
         ("XAUUSD", "bullish", TIER1_MARKET_IMPLIED_SOURCE, "Likely")]
-    assert rows[0]["value"].startswith("Kalshi KXGDP-26OCT30 implied median 3.0735 vs forecast 3.2%: cooler")
+    assert rows[0]["value"].startswith("Kalshi KXGDP-26OCT30 implied median 3.1235 vs forecast 3.4%: cooler")
     capsys.readouterr()
     assert ct.main(_args(paths), cleveland_fetch=_cleveland, ladder_fetch=_ladder_fetch(),
                    now=NOW + dt.timedelta(hours=1)) == 0
@@ -114,7 +114,7 @@ def test_live_run_writes_market_implied_rows_and_a_rerun_is_unchanged(tmp_path, 
 
 def test_market_phase_runs_when_cleveland_fetch_fails(tmp_path, capsys):
     paths = _setup(tmp_path, [("Core PCE Price Index m/m", PCE_RELEASE, "0.3%"),
-                              ("Advance GDP q/q", GDP_RELEASE, "3.2%")])
+                              ("Advance GDP q/q", GDP_RELEASE, "3.4%")])
 
     def down(key):
         raise ConnectionError("clevelandfed.org unreachable")
@@ -128,7 +128,7 @@ def test_market_phase_runs_when_cleveland_fetch_fails(tmp_path, capsys):
 
 
 def test_kalshi_fetch_error_is_a_skip_exit_2(tmp_path, capsys):
-    paths = _setup(tmp_path, [("Advance GDP q/q", GDP_RELEASE, "3.2%")])
+    paths = _setup(tmp_path, [("Advance GDP q/q", GDP_RELEASE, "3.4%")])
 
     def broken(series_ticker, ticketing, release):
         raise KalshiFetchError("KXGDP (release_date) ladder read failed: 503")
@@ -168,7 +168,7 @@ def test_missing_forecast_is_pending_and_a_skip_inside_24h(tmp_path, capsys):
 
 
 def test_capture_never_writes_a_past_release(tmp_path, capsys):
-    paths = _setup(tmp_path, [("Advance GDP q/q", GDP_RELEASE, "3.2%")])
+    paths = _setup(tmp_path, [("Advance GDP q/q", GDP_RELEASE, "3.4%")])
     calls: list = []
     after = GDP_RELEASE + dt.timedelta(minutes=1)
     assert ct.main(_args(paths), cleveland_fetch=_cleveland, ladder_fetch=_ladder_fetch(calls), now=after) == 0
@@ -276,3 +276,22 @@ def test_market_phase_unconfirmed_no_forecast_is_pending(tmp_path, capsys):
                    now=eve) == 2
     assert "SKIPPED Non-Farm Employment Change" in capsys.readouterr().out
     assert calls == [] and _rows(paths[1]) == []
+
+
+def test_a_release_captured_before_the_half_step_fix_is_not_flipped_mid_release(tmp_path, capsys):
+    paths = _setup(tmp_path, [("Advance GDP q/q", GDP_RELEASE, "3.2%")])
+    # As the old code stored it: cooler at 3.0735. The corrected median (3.1235) would be in line.
+    conn = bs.get_connection(paths[1])
+    try:
+        for symbol in ("XAUUSD", "US30"):
+            bs.record_tier1_prediction(
+                conn, "Advance GDP q/q", symbol, GDP_RELEASE,
+                "Kalshi KXGDP-26OCT30 implied median 3.0735 vs forecast 3.2%: cooler than forecast "
+                "(4 liquid strikes, read 2026-10-27 07:00 SAST)", "Likely", TIER1_MARKET_IMPLIED_SOURCE, "bullish",
+                logged_at_utc=NOW - dt.timedelta(days=1))
+    finally:
+        conn.close()
+    before = [tuple(r) for r in _rows(paths[1])]
+    assert ct.main(_args(paths), cleveland_fetch=_cleveland, ladder_fetch=_ladder_fetch(), now=NOW) == 0
+    assert "Advance GDP q/q XAUUSD: bullish (unchanged)" in capsys.readouterr().out
+    assert [tuple(r)[:len(before[0])] for r in _rows(paths[1])] == before
