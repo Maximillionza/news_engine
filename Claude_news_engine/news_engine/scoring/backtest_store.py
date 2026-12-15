@@ -16,6 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from data_layer.tier1_events import (
+    TIER1_ODDS_FULL, TIER1_ODDS_INSTRUMENT, TIER1_ODDS_LADDER, TIER1_ODDS_ONE_SIDED, TIER1_ODDS_SOURCE,
+)
 from scoring.probability_engine import Direction
 
 DB_PATH = Path(__file__).parent / "backtest_log.db"
@@ -92,7 +95,13 @@ CREATE TABLE IF NOT EXISTS tier1_predictions (
     confidence TEXT NOT NULL,
     source TEXT NOT NULL,
     predicted_direction TEXT NOT NULL,
-    logged_at_utc TEXT NOT NULL
+    logged_at_utc TEXT NOT NULL,
+    -- Display-only market odds (2026-12-15); set only on rows whose source is TIER1_ODDS_SOURCE, NULL on every call.
+    p_higher REAL,                      -- P(print above the forecast); NULL when the market does not price it
+    p_in_line REAL,                     -- P(print equal to the forecast at its published precision)
+    p_lower REAL,                       -- P(print below the forecast)
+    p_source TEXT,                      -- 'kalshi_ladder'
+    p_status TEXT                       -- 'full' | 'one_sided'
 );
 -- Append-only log of re-checks on a judgment Tier 1 call that went stale or is inside 24h of release.
 -- Never changes the call of record (owner ruling 2026-10-21): the first pre-release call stands.
@@ -348,6 +357,21 @@ class Tier1PredictionRow:
 
 
 @dataclass
+class Tier1OddsRow:
+    """A display-only odds row of tier1_predictions (source TIER1_ODDS_SOURCE): never a call."""
+    id: int
+    event_title: str
+    event_time_utc: str
+    value: str
+    p_higher: Optional[float]
+    p_in_line: Optional[float]
+    p_lower: Optional[float]
+    p_source: str
+    p_status: str             # 'full' | 'one_sided'
+    logged_at_utc: str
+
+
+@dataclass
 class Tier1LateCheckRow:
     id: int
     event_title: str
@@ -404,6 +428,16 @@ def _migrate_add_kalshi_split_columns(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_add_tier1_odds_columns(conn: sqlite3.Connection) -> None:
+    """2026-12-15 Tier 1 odds: nullable p_* columns on tier1_predictions; rows written before stay NULL."""
+    existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(tier1_predictions)").fetchall()}
+    for column, kind in (("p_higher", "REAL"), ("p_in_line", "REAL"), ("p_lower", "REAL"),
+                         ("p_source", "TEXT"), ("p_status", "TEXT")):
+        if column not in existing_columns:
+            conn.execute(f"ALTER TABLE tier1_predictions ADD COLUMN {column} {kind}")
+    conn.commit()
+
+
 _schema_ready_paths: set[str] = set()
 
 
@@ -425,6 +459,7 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
         _migrate_add_top_contributions_column(conn)
         _migrate_add_confidence_multipliers_column(conn)
         _migrate_add_kalshi_split_columns(conn)
+        _migrate_add_tier1_odds_columns(conn)
         return conn
     path_key = str(Path(path).resolve())
     if path_key not in _schema_ready_paths:
@@ -433,6 +468,7 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
         _migrate_add_top_contributions_column(conn)
         _migrate_add_confidence_multipliers_column(conn)
         _migrate_add_kalshi_split_columns(conn)
+        _migrate_add_tier1_odds_columns(conn)
         _schema_ready_paths.add(path_key)
     return conn
 
@@ -863,6 +899,8 @@ def get_latest_tier1_predictions_bulk(
     As-of guard (B3 / T1-03): a row stamped after its event_time_utc is
     hindsight and never returned. Compared as instants with julianday(),
     not as strings -- naive and "+00:00" stamps differ textually.
+
+    Display-only odds rows (TIER1_ODDS_SOURCE) are not calls and are never returned.
     """
     if not event_titles or not instruments:
         return {}
@@ -871,9 +909,9 @@ def get_latest_tier1_predictions_bulk(
     rows = conn.execute(
         f"SELECT * FROM tier1_predictions WHERE event_title IN ({title_placeholders}) "
         f"AND instrument IN ({instrument_placeholders}) "
-        "AND julianday(logged_at_utc) <= julianday(event_time_utc) "
+        "AND source != ? AND julianday(logged_at_utc) <= julianday(event_time_utc) "
         "ORDER BY event_title, instrument, event_time_utc, logged_at_utc DESC, id DESC",
-        (*event_titles, *instruments),
+        (*event_titles, *instruments, TIER1_ODDS_SOURCE),
     ).fetchall()
     latest: dict[tuple[str, str, str], Tier1PredictionRow] = {}
     for row in rows:
@@ -1376,6 +1414,9 @@ def record_tier1_prediction(
             f"predicted_direction={predicted_direction!r} is not valid — must be one of: {valid}"
         )
 
+    if source == TIER1_ODDS_SOURCE:
+        raise ValueError(f"source {source!r} is reserved for odds rows: use record_tier1_odds()")
+
     logged_at = logged_at_utc or dt.datetime.now(dt.timezone.utc)
     cursor = conn.execute(
         "INSERT INTO tier1_predictions (event_title, instrument, event_time_utc, value, "
@@ -1401,7 +1442,9 @@ def get_latest_tier1_prediction_for_occurrence(
 
     Same as-of guard as get_latest_tier1_predictions_bulk() (B3 / T1-03): a
     row logged after the release is hindsight and is never returned. `source`,
-    when given, restricts to that source (e.g. the formula source).
+    when given, restricts to that source (e.g. the formula source); without
+    it, display-only odds rows (TIER1_ODDS_SOURCE) are left out: the call of
+    record is never an odds row.
     """
     sql = (
         "SELECT * FROM tier1_predictions WHERE event_title = ? AND instrument = ? AND event_time_utc = ? "
@@ -1411,6 +1454,9 @@ def get_latest_tier1_prediction_for_occurrence(
     if source is not None:
         sql += "AND source = ? "
         params.append(source)
+    else:
+        sql += "AND source != ? "
+        params.append(TIER1_ODDS_SOURCE)
     row = conn.execute(sql + "ORDER BY logged_at_utc DESC, id DESC LIMIT 1", params).fetchone()
     if row is None:
         return None
@@ -1421,6 +1467,86 @@ def get_latest_tier1_prediction_for_occurrence(
         source=d["source"], predicted_direction=d["predicted_direction"],
         logged_at_utc=d["logged_at_utc"],
     )
+
+
+def _check_tier1_odds(p_higher: Optional[float], p_in_line: Optional[float], p_lower: Optional[float],
+                      p_status: str) -> None:
+    """'full' = three probabilities summing to 1; 'one_sided' = exactly one of higher / lower. ValueError otherwise."""
+    known = [p for p in (p_higher, p_in_line, p_lower) if p is not None]
+    if any(not math.isfinite(p) or not -1e-9 <= p <= 1 + 1e-9 for p in known):
+        raise ValueError(f"probabilities must be between 0 and 1, got {known}")
+    if p_status == TIER1_ODDS_FULL:
+        valid = len(known) == 3 and abs(sum(known) - 1.0) < 1e-6
+    elif p_status == TIER1_ODDS_ONE_SIDED:
+        valid = len(known) == 1 and p_in_line is None
+    else:
+        raise ValueError(f"p_status={p_status!r} is not valid — must be {TIER1_ODDS_FULL} or {TIER1_ODDS_ONE_SIDED}")
+    if not valid:
+        raise ValueError(f"p_status {p_status!r} does not fit higher={p_higher} in_line={p_in_line} lower={p_lower}")
+
+
+def record_tier1_odds(
+    conn: sqlite3.Connection, event_title: str, event_time_utc: dt.datetime, value: str,
+    p_higher: Optional[float], p_in_line: Optional[float], p_lower: Optional[float], p_status: str,
+    logged_at_utc: dt.datetime,
+) -> int:
+    """
+    Appends one display-only odds row for an occurrence: market probabilities of the print against the forecast.
+    It is not a call: the direction is the neutral / Guessing no-call pair, and the instrument is
+    TIER1_ODDS_INSTRUMENT because the odds are about the number, not about one instrument's price.
+    ValueError for odds that do not fit p_status, a naive stamp, or a read at or after the release.
+    """
+    _check_tier1_odds(p_higher, p_in_line, p_lower, p_status)
+    if logged_at_utc.tzinfo is None or logged_at_utc.utcoffset() is None:
+        raise ValueError(f"logged_at_utc must be timezone-aware, got naive {logged_at_utc!r}")
+    if logged_at_utc >= event_time_utc:
+        raise ValueError(f"odds read at {logged_at_utc.isoformat()} are not before the release "
+                         f"{event_time_utc.isoformat()}")
+    cursor = conn.execute(
+        "INSERT INTO tier1_predictions (event_title, instrument, event_time_utc, value, confidence, source, "
+        "predicted_direction, logged_at_utc, p_higher, p_in_line, p_lower, p_source, p_status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (event_title, TIER1_ODDS_INSTRUMENT, event_time_utc.isoformat(), value, "Guessing", TIER1_ODDS_SOURCE,
+         Direction.NEUTRAL.value, logged_at_utc.isoformat(), p_higher, p_in_line, p_lower, TIER1_ODDS_LADDER, p_status),
+    )
+    conn.commit()
+    return cursor.lastrowid
+
+
+def get_latest_tier1_odds_bulk(
+    conn: sqlite3.Connection, event_titles: list[str],
+) -> dict[tuple[str, str], Tier1OddsRow]:
+    """
+    Newest odds row read strictly before the release per (event_title, event_time_utc); an occurrence without
+    odds is absent. Keys are normalised like get_latest_print_predictions_bulk().
+    """
+    if not event_titles:
+        return {}
+    placeholders = ",".join("?" for _ in event_titles)
+    rows = conn.execute(
+        f"SELECT * FROM tier1_predictions WHERE event_title IN ({placeholders}) AND source = ? "
+        "AND julianday(logged_at_utc) < julianday(event_time_utc) "
+        "ORDER BY julianday(logged_at_utc) DESC, id DESC", (*event_titles, TIER1_ODDS_SOURCE),
+    ).fetchall()
+    latest: dict[tuple[str, str], Tier1OddsRow] = {}
+    for row in rows:
+        key = (row["event_title"], dt.datetime.fromisoformat(row["event_time_utc"]).isoformat())
+        if key not in latest:
+            latest[key] = Tier1OddsRow(**{name: row[name] for name in Tier1OddsRow.__dataclass_fields__})
+    return latest
+
+
+def get_latest_tier1_odds(
+    conn: sqlite3.Connection, event_title: str, event_time_utc: dt.datetime,
+) -> Optional[Tier1OddsRow]:
+    """The newest odds row read strictly before this release, or None. Release times are compared as instants."""
+    row = conn.execute(
+        "SELECT * FROM tier1_predictions WHERE event_title = ? AND source = ? "
+        "AND julianday(event_time_utc) = julianday(?) AND julianday(logged_at_utc) < julianday(event_time_utc) "
+        "ORDER BY julianday(logged_at_utc) DESC, id DESC LIMIT 1",
+        (event_title, TIER1_ODDS_SOURCE, event_time_utc.isoformat()),
+    ).fetchone()
+    return None if row is None else Tier1OddsRow(**{name: row[name] for name in Tier1OddsRow.__dataclass_fields__})
 
 
 def get_pre_release_tier1_values(

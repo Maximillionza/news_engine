@@ -1,6 +1,6 @@
 """
 Deterministic Tier 1 capture for the Windows tasks NewsEngine_Tier1Daily / NewsEngine_Tier1Weekly (B12). No LLM:
-every row comes from a fixed rule on a published source. Two phases, run in this order:
+every row comes from a fixed rule on a published source. Three phases, run in this order:
 
   1. Formula (Cleveland Fed nowcast): scripts/capture_nowcast_from_cleveland.run(), unchanged - CPI m/m,
      Core CPI m/m, CPI y/y, Core CPI y/y and Core PCE Price Index m/m.
@@ -15,6 +15,11 @@ every row comes from a fixed rule on a published source. Two phases, run in this
      A release Forex Factory has not listed yet comes from macro_calendar (UNCONFIRMED date): it has no forecast,
      so it is pending without a Kalshi read. A release beyond the window whose forecast changed since its last
      Kalshi row (FORECAST_REFRESH_HORIZON, 8 days) is read again and gets a new row.
+     The same ladder also gives the display-only odds beside the call (webapp/tier1_odds.py, 2026-12-15): one
+     odds row per occurrence, also when there is no call. It is never a call and never changes one.
+  3. Odds only (Kalshi): CPI m/m and Core CPI m/m, whose graded call is phase 1's, and Unemployment Rate, which has
+     no call at all. No ladder, no readable forecast or an unpriced forecast = no odds row. Odds are display only,
+     so a failed odds read is printed (ODDS FAILED) and does not change the exit code.
 
 The phases are isolated: a Cleveland download failure is printed and the Kalshi phase still runs (exit 1); a Kalshi
 failure never touches the formula rows. Nothing is ever written for a release at or before now.
@@ -39,7 +44,7 @@ from typing import Callable, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from data_layer.kalshi_feed import KalshiFetchError, KalshiLadder, get_ladder  # noqa: E402
 from data_layer.tier1_events import (  # noqa: E402
-    TIER1_MARKET_IMPLIED, TIER1_MARKET_IMPLIED_SOURCE, tier1_titles,
+    TIER1_MARKET_IMPLIED, TIER1_MARKET_IMPLIED_SOURCE, TIER1_ODDS_INSTRUMENT, TIER1_ODDS_SOURCE, tier1_titles,
 )
 from scoring import backtest_store  # noqa: E402
 from scripts.backfill_tier1_reconstructed import open_dash_readonly  # noqa: E402
@@ -52,6 +57,9 @@ from webapp.store import list_tracked_symbols  # noqa: E402
 from webapp.tier1_formula import SIDE_LABELS  # noqa: E402
 from webapp.tier1_market import (  # noqa: E402
     MARKET_SERIES, NO_FORECAST, implied_key_in_value_text, market_call, record_market_calls, uses_legacy_strikes,
+)
+from webapp.tier1_odds import (  # noqa: E402
+    ODDS_SERIES, ladder_odds, odds_key_in_value_text, odds_value_text, record_odds,
 )
 
 UTC = dt.timezone.utc
@@ -67,6 +75,24 @@ if set(MARKET_SERIES) != set(tier1_titles(TIER1_MARKET_IMPLIED)):
         f"MARKET_SERIES {sorted(MARKET_SERIES)} != market-implied titles {tier1_titles(TIER1_MARKET_IMPLIED)}")
 
 NO_EVENT = "no open Kalshi event for this release"
+ODDS_PHASE_TITLES = [title for title in ODDS_SERIES if title not in MARKET_SERIES]   # phase 3: no Kalshi call
+
+
+def _capture_odds(summary: dict, bt_conn, title: str, release: dt.datetime, ladder: KalshiLadder,
+                  forecast: Optional[str], now: dt.datetime, dry_run: bool) -> None:
+    """
+    Store the display-only odds of a ladder that was just read. Every failure is reported in summary["odds_failed"]
+    and swallowed: odds must never cost a release its call, or the next release its turn.
+    """
+    release_iso = release.isoformat()
+    try:
+        odds = ladder_odds(title, ladder, forecast)
+        if odds is None:
+            return
+        status = record_odds(bt_conn, title, release, odds, forecast, now, dry_run=dry_run)
+        summary["odds"].append((title, release_iso, odds_value_text(odds, forecast, now), status))
+    except Exception as exc:  # noqa: BLE001
+        summary["odds_failed"].append((title, release_iso, str(exc)))
 
 
 def run_market(dash_conn, bt_conn, now: dt.datetime, ladder_fetch: Optional[LadderFetch] = None,
@@ -76,7 +102,8 @@ def run_market(dash_conn, bt_conn, now: dt.datetime, ladder_fetch: Optional[Ladd
     Returns {"calls": [(title, release_iso, implied, side)], "no_call": [(title, release_iso, reason)],
     "skipped": [(title, release_iso, reason)], "tier1_rows": [(title, release_iso, symbol, direction,
     "written"|"unchanged")], "tier1_pending": [(title, release_iso, reason)], "unconfirmed": [(title, release_iso)]
-    (present when something was due), "dry_run": bool, "message": str}.
+    (present when something was due), "odds": [(title, release_iso, value text, "written"|"unchanged")],
+    "odds_failed": [(title, release_iso, reason)], "dry_run": bool, "message": str}.
     With dry_run nothing is written (bt_conn may be None) and "tier1_rows" lists what would be.
     """
     if now.tzinfo is None or now.utcoffset() is None:
@@ -84,7 +111,7 @@ def run_market(dash_conn, bt_conn, now: dt.datetime, ladder_fetch: Optional[Ladd
     now = now.astimezone(UTC)
     fetch = ladder_fetch or get_ladder
     summary: dict = {"calls": [], "no_call": [], "skipped": [], "tier1_rows": [], "tier1_pending": [],
-                     "dry_run": dry_run, "message": ""}
+                     "odds": [], "odds_failed": [], "dry_run": dry_run, "message": ""}
     titles = tier1_titles(TIER1_MARKET_IMPLIED)
     symbols = list_tracked_symbols(dash_conn)          # read once: every due release uses the same list
     due = _due_releases(dash_conn, now, window, titles)
@@ -125,6 +152,7 @@ def run_market(dash_conn, bt_conn, now: dt.datetime, ladder_fetch: Optional[Ladd
             continue
         if call is None:
             summary["no_call"].append((title, release_iso, reason))
+            _capture_odds(summary, bt_conn, title, release, ladder, forecast, now, dry_run)   # still a no call
             continue
         try:
             result = record_market_calls(bt_conn, title, release, call, forecast, symbols, now, dry_run=dry_run)
@@ -139,9 +167,44 @@ def run_market(dash_conn, bt_conn, now: dt.datetime, ladder_fetch: Optional[Ladd
             row = backtest_store.get_latest_tier1_prediction_for_occurrence(
                 bt_conn, title, symbol, release, source=TIER1_MARKET_IMPLIED_SOURCE)
             summary["tier1_rows"].append((title, release_iso, symbol, row.predicted_direction, "unchanged"))
+        _capture_odds(summary, bt_conn, title, release, ladder, forecast, now, dry_run)
     summary["message"] = (f"{'Would call' if dry_run else 'Called'} {len(summary['calls'])} market-implied, "
                           f"no call {len(summary['no_call'])}, skipped {len(summary['skipped'])}.")
     return summary
+
+
+def run_odds(dash_conn, bt_conn, now: dt.datetime, ladder_fetch: Optional[LadderFetch] = None,
+             dry_run: bool = False, window: dt.timedelta = WINDOW) -> dict:
+    """
+    The odds-only phase (ODDS_PHASE_TITLES): no call is made here. Same due rule as the other phases, including the
+    re-read of a release beyond the window whose forecast changed. Returns {"odds", "odds_failed"} as run_market.
+    """
+    now = now.astimezone(UTC)
+    fetch = ladder_fetch or get_ladder
+    summary: dict = {"odds": [], "odds_failed": []}
+    due = _due_releases(dash_conn, now, window, ODDS_PHASE_TITLES)
+    due += _forecast_refresh_due(dash_conn, bt_conn, now, window, ODDS_PHASE_TITLES, [TIER1_ODDS_INSTRUMENT],
+                                 TIER1_ODDS_SOURCE, odds_key_in_value_text)
+    for item in due:
+        if not (item.forecast or "").strip():
+            continue                        # nothing to measure the odds against yet
+        series = ODDS_SERIES[item.title]
+        try:
+            ladder = fetch(series.series_ticker, series.ticketing, item.release)
+        except KalshiFetchError as exc:
+            summary["odds_failed"].append((item.title, item.release.isoformat(), str(exc)))
+            continue
+        if ladder is not None:
+            _capture_odds(summary, bt_conn, item.title, item.release, ladder, item.forecast, now, dry_run)
+    return summary
+
+
+def print_odds_summary(summary: dict, dry_run: bool) -> None:
+    """The odds lines of run_market() or run_odds(); nothing when there were none."""
+    for title, release_iso, text, status in summary["odds"]:
+        print(f"  ODDS {title} release {release_iso}: {text} ({'would write' if dry_run else status})")
+    for title, release_iso, reason in summary["odds_failed"]:
+        print(f"  ODDS FAILED {title} release {release_iso}: {reason}")
 
 
 def print_market_summary(summary: dict, dry_run: bool) -> None:
@@ -192,6 +255,10 @@ def main(argv: Optional[list[str]] = None, cleveland_fetch: Optional[Callable[[s
         # Phase 2, market-implied: runs whatever happened to phase 1.
         market = run_market(dash_conn, bt_conn, now, ladder_fetch, dry_run=args.dry_run, window=window)
         print_market_summary(market, args.dry_run)
+        print_odds_summary(market, args.dry_run)
+        # Phase 3, odds only: display only, so it has no say in the exit code.
+        print_odds_summary(run_odds(dash_conn, bt_conn, now, ladder_fetch, dry_run=args.dry_run, window=window),
+                           args.dry_run)
     finally:
         dash_conn.close()
         if bt_conn is not None:

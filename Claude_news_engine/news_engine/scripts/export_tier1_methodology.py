@@ -313,6 +313,20 @@ _INTRO = [
     "the same series sign it was written with, so Federal Funds Rate and Advance GDP q/q are scored although the "
     "shared surprise map (and so the News method) leaves them out.",
     "",
+    "Market odds beside the calls (display only, 2026-12-15): `webapp/tier1_odds.py` splits the same Kalshi ladder "
+    "three ways around the forecast, one published step wide: P(above), P(equal to the forecast at its published "
+    "precision), P(below), with the same liquidity rules. Covered: the six market-implied titles, CPI m/m (KXCPI) and "
+    "Core CPI m/m (KXCPICORE), where the Cleveland rule stays the graded call, and Unemployment Rate (KXU3), which has "
+    "odds only: no direction, never graded. CPI y/y, Core CPI y/y and Core PCE show no odds. When only one side of the "
+    "forecast has tradable strikes, only that side is stored and shown, and a release without a call stays a no call. "
+    "Non-Farm Employment Change is shown as above / below with no in-line band. Odds are separate rows (source "
+    "\"Kalshi odds (display only)\", instrument `*`, neutral / Guessing, columns `p_higher`, `p_in_line`, `p_lower`, "
+    "`p_source`, `p_status`), read before the release only; a new row is stored when the forecast or the status changes "
+    "or a probability moves 5 points or more. They never set a direction and never feed Combined, the conflict flag or "
+    "the news score. Stats grades them on their own line: the Brier score over the three outcomes beside the title's "
+    "own base rate from earlier releases, \"too few\" under 20 prints; one-sided odds and odds against a forecast that "
+    "later changed are counted but not graded.",
+    "",
     "News evidence floor: `NEWS_CALL_MIN_ARTICLES = 3`, pre-registered 2026-11-03, never tuned on results. A News "
     "lean is a call only if |lean| >= 0.2 and it rests on at least 3 included articles with non-zero sentiment. "
     "Kalshi, print-call, trend and precursor components are not articles. Rows before 2026-10-22 have no full "

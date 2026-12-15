@@ -135,6 +135,26 @@ def uses_legacy_strikes(bt_conn: Optional[sqlite3.Connection], title: str, relea
     return any(implied_in_value_text(value) is not None and HALF_STEP_TAG not in value for value in values)
 
 
+def units_mismatch(ladder: KalshiLadder, divisor: float, forecast: float,
+                   forecast_text: Optional[str]) -> Optional[str]:
+    """
+    Why a forecast far outside the ladder is a scale mismatch, not a view; None when it fits (same guard as
+    get_market_read). It runs on every listed strike, not only the liquid ones: one liquid strike (span 0) or a
+    narrow liquid band would otherwise refuse an ordinary forecast as "units" when the real reason is too few
+    liquid strikes (which implied_median then reports as no crossing). Under 2 distinct strikes there is no span
+    to judge by.
+    """
+    listed = sorted({s.strike / divisor for s in ladder.strikes})
+    if len(listed) < 2:
+        return None
+    low, high = listed[0], listed[-1]
+    span = high - low
+    if low - span / 2 <= forecast <= high + span / 2:
+        return None
+    return (f"forecast {forecast_text} is far outside the strikes [{low:g}, {high:g}] of "
+            f"{ladder.event_ticker}: likely a units mismatch")
+
+
 def market_call(title: str, ladder: KalshiLadder, forecast_text: Optional[str],
                 legacy_strikes: bool = False) -> tuple[Optional[MarketCall], Optional[str]]:
     """
@@ -146,17 +166,9 @@ def market_call(title: str, ladder: KalshiLadder, forecast_text: Optional[str],
     tol = tolerance(forecast_text)
     if forecast is None or tol is None:
         return None, NO_FORECAST
-    # Same guard as get_market_read: a forecast far outside the ladder is a scale mismatch, not a view. It runs on
-    # every listed strike, not only the liquid ones: one liquid strike (span 0) or a narrow liquid band would
-    # otherwise refuse an ordinary forecast as "units" when the real reason is too few liquid strikes (which
-    # implied_median then reports as no crossing). Under 2 distinct strikes there is no span to judge by.
-    listed = sorted({s.strike / series.strike_divisor for s in ladder.strikes})
-    if len(listed) >= 2:
-        low, high = listed[0], listed[-1]
-        span = high - low
-        if forecast < low - span / 2 or forecast > high + span / 2:
-            return None, (f"forecast {forecast_text} is far outside the strikes [{low:g}, {high:g}] of "
-                          f"{ladder.event_ticker}: likely a units mismatch")
+    mismatch = units_mismatch(ladder, series.strike_divisor, forecast, forecast_text)
+    if mismatch is not None:
+        return None, mismatch
     half_step = 0.0 if series.discrete or legacy_strikes else series.outcome_step / 2.0
     points = survival_points(ladder, series.strike_divisor, half_step)
     median = implied_median(points, series.discrete)

@@ -14,6 +14,9 @@ bound. julianday() resolves to the millisecond, so a stamp under 1 ms after the 
 
 A market-implied Tier 1 call is graded by direction only. Its implied number is shown and charted (MethodCall.implied)
 but never graded: it stays out of `predicted`, so miss, mean_miss, Combined and the brief card do not see it.
+
+Market odds (StatsRow.odds, 2026-12-15) are graded apart from every call: a Brier score against the title's own
+base rate, on their own line. Nothing else in this module reads them.
 """
 from __future__ import annotations
 
@@ -28,9 +31,10 @@ from config.settings import EVENT_SURPRISE_DIRECTION
 from data_layer import brent_feed
 from data_layer.subject_rules import news_low_trust
 from data_layer.tier1_events import (
-    TIER1_FORMULA, TIER1_MARKET_IMPLIED, TIER1_MARKET_IMPLIED_SOURCE, tier1_row_tier, tier1_titles,
+    TIER1_FORMULA, TIER1_MARKET_IMPLIED, TIER1_MARKET_IMPLIED_SOURCE, TIER1_ODDS_FULL, TIER1_ODDS_ONLY_TITLES,
+    TIER1_ODDS_SOURCE, tier1_row_tier, tier1_titles,
 )
-from scoring.backtest_store import get_scored_nowcast_snapshot
+from scoring.backtest_store import get_latest_tier1_odds, get_scored_nowcast_snapshot
 from webapp.history import _implied_surprise_direction
 from webapp.reaction_rules import impact_info, title_tag_counts
 from webapp.stats_methods import (
@@ -39,6 +43,8 @@ from webapp.stats_methods import (
 )
 from webapp.stats_rules import judge, miss_size, parse_number, side, tolerance
 from webapp.tier1_market import MARKET_SERIES, implied_in_value_text, implied_side_in_value_text
+from webapp.tier1_odds import ODDS_SERIES
+from webapp.tier1_odds_view import odds_forecast_in_value_text
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +71,22 @@ class MethodCall:
     # here and not in `predicted`, which feeds miss, mean_miss and the brief card.
     implied: Optional[float] = None         # the median stored on the row, in the forecast's unit
     direction_word: Optional[str] = None    # 'hotter' | 'in line' | 'cooler', else the stored direction
+
+
+@dataclass(frozen=True)
+class OddsReading:
+    """The last market odds read before a release and, when they can be graded, their Brier score."""
+    p_higher: Optional[float]
+    p_in_line: Optional[float]
+    p_lower: Optional[float]
+    status: str                              # 'full' | 'one_sided'
+    forecast_text: Optional[str]             # the forecast the odds were measured against
+    read_at_utc: str
+    outcome: Optional[int] = None            # +1 / 0 / -1 vs the forecast; None unless graded
+    brier: Optional[float] = None            # sum of squared errors over the three outcomes: 0 best, 2 worst
+    base_brier: Optional[float] = None       # the same score for the base rate (_base_rate) on this release
+    # Why there is no score: 'pending' | 'odds_only' | 'one_sided' | 'forecast_changed'; None = graded.
+    ungraded: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +143,7 @@ class StatsRow:
     news_call: Optional[str] = None   # 'higher' | 'lower' | 'no_call' when a News MethodCall exists, else None
     news_no_call_reason: Optional[str] = None   # why 'no_call': weak lean, or the evidence floor (FIX A3)
     news_low_trust: bool = False      # FOMC / CPI families: News is article tone, not policy stance (FIX B1)
+    odds: Optional[OddsReading] = None   # display-only market odds, graded on their own line only (2026-12-15)
 
 
 def _parse_time(value: str) -> dt.datetime:
@@ -184,13 +207,56 @@ def _signal_article_count(bt_conn: sqlite3.Connection, acc_row: Optional[sqlite3
 
 
 def _hand_logged_tier1_before(bt_conn: sqlite3.Connection, title: str, release_iso: str) -> Optional[sqlite3.Row]:
+    """The call of record. Display-only odds rows are not calls and are left out."""
     return bt_conn.execute(
         "SELECT predicted_direction, value, confidence, source FROM tier1_predictions "
         "WHERE event_title = ? AND instrument = ? AND julianday(event_time_utc) = julianday(?) "
-        "AND julianday(logged_at_utc) <= julianday(?) "
+        "AND julianday(logged_at_utc) <= julianday(?) AND source != ? "
         "ORDER BY julianday(logged_at_utc) DESC, id DESC LIMIT 1",
-        (title, NEWS_INSTRUMENT, release_iso, release_iso),
+        (title, NEWS_INSTRUMENT, release_iso, release_iso, TIER1_ODDS_SOURCE),
     ).fetchone()
+
+
+# --- market odds (their own score, never part of a call) ------------------------------------------
+
+def _outcome(title: str, actual: float, forecast: float, tol: float) -> int:
+    """+1 / 0 / -1 at the precision the odds use: 0 only when the print equals the forecast."""
+    step = ODDS_SERIES[title].outcome_step if title in ODDS_SERIES else tol
+    return side(actual, forecast, min(tol, step))
+
+
+def _base_rate(prior_outcomes: list[int]) -> dict[int, float]:
+    """How often this title came in higher / in line / lower in EARLIER releases, with one added to each count."""
+    return {o: (prior_outcomes.count(o) + 1) / (len(prior_outcomes) + 3) for o in (1, 0, -1)}
+
+
+def _brier(probabilities: dict[int, float], outcome: int) -> float:
+    return sum((p - (1.0 if o == outcome else 0.0)) ** 2 for o, p in probabilities.items())
+
+
+def _odds_reading(bt_conn: sqlite3.Connection, row: StatsRow, prior_outcomes: list[int]) -> Optional[OddsReading]:
+    """
+    The last odds read before this release, graded only when all three outcomes were priced against the forecast
+    that stood at the release. Odds-only titles (Unemployment Rate) are shown and never graded.
+    """
+    stored = get_latest_tier1_odds(bt_conn, row.event_title, row.event_time_utc)
+    if stored is None:
+        return None
+    forecast_text = odds_forecast_in_value_text(stored.value)
+    reading = OddsReading(stored.p_higher, stored.p_in_line, stored.p_lower, stored.p_status, forecast_text,
+                          stored.logged_at_utc)
+    if row.actual is None or row.forecast is None or row.tol is None:
+        return replace(reading, ungraded="pending")
+    if row.event_title in TIER1_ODDS_ONLY_TITLES:
+        return replace(reading, ungraded="odds_only")
+    if stored.p_status != TIER1_ODDS_FULL:
+        return replace(reading, ungraded="one_sided")
+    if parse_number(forecast_text) != row.forecast:
+        return replace(reading, ungraded="forecast_changed")
+    outcome = _outcome(row.event_title, row.actual, row.forecast, row.tol)
+    odds = {1: stored.p_higher, 0: stored.p_in_line, -1: stored.p_lower}
+    return replace(reading, outcome=outcome, brier=_brier(odds, outcome),
+                   base_brier=_brier(_base_rate(prior_outcomes), outcome))
 
 
 # --- Brent crude beside the nowcast (information only) -------------------------------------------
@@ -332,6 +398,7 @@ def build_rows(dash_conn: sqlite3.Connection, bt_conn: sqlite3.Connection, year:
 
     brent_series = _LazySeries(brent_series_fn)
     history: dict[str, list[float]] = {}
+    outcomes: dict[str, list[int]] = {}      # earlier prints vs forecast per title: the odds' base rate
     out: list[StatsRow] = []
     for r in raw:
         title = r["event_title"]
@@ -345,6 +412,11 @@ def build_rows(dash_conn: sqlite3.Connection, bt_conn: sqlite3.Connection, year:
         except Exception:  # noqa: BLE001 -- one bad row must not break the tab
             logger.warning("stats row failed for %s %s", title, when, exc_info=True)
             row = _not_scoreable(r, title, when)
+        if row.status != "not_scoreable":
+            try:
+                row = replace(row, odds=_odds_reading(bt_conn, row, outcomes.get(title, [])))
+            except Exception:  # noqa: BLE001 -- odds are display only and must not cost the row its calls
+                logger.warning("stats: odds lookup failed for %s %s", title, when, exc_info=True)
         own = _own_impact(r)
         info = impact_info(own, title_tags.get(title, {}))
         out.append(replace(row, impact=own, impact_effective=info["effective"],
@@ -353,6 +425,7 @@ def build_rows(dash_conn: sqlite3.Connection, bt_conn: sqlite3.Connection, year:
         f, a = parse_number(r["forecast"]), parse_number(r["actual"])
         if f is not None and a is not None:
             history.setdefault(title, []).append(abs(a - f))
+            outcomes.setdefault(title, []).append(_outcome(title, a, f, tolerance(r["forecast"])))
 
     def keep(row: StatsRow) -> bool:
         return ((year is None or row.event_time_utc.year == year)
@@ -536,6 +609,25 @@ def _rate(scored: int, right: int) -> dict:
             "accuracy": (right / scored) if shown else None, "accuracy_shown": shown}
 
 
+def build_odds_score(rows: list[StatsRow]) -> dict:
+    """
+    The market odds' own line: mean Brier score of the graded prints beside the base rate's on the same prints
+    (lower is better). Both stay None under MIN_SCORED_FOR_PERCENT prints; the counts are always served.
+    """
+    graded = [row.odds for row in rows if row.odds is not None and row.odds.brier is not None]
+    shown = len(graded) >= MIN_SCORED_FOR_PERCENT
+
+    def ungraded(reason: str) -> int:
+        return sum(1 for row in rows if row.odds is not None and row.odds.ungraded == reason)
+
+    return {
+        "prints": len(graded), "min_prints": MIN_SCORED_FOR_PERCENT, "shown": shown,
+        "brier": sum(o.brier for o in graded) / len(graded) if shown else None,
+        "base_brier": sum(o.base_brier for o in graded) / len(graded) if shown else None,
+        "one_sided": ungraded("one_sided"), "forecast_changed": ungraded("forecast_changed"),
+    }
+
+
 def build_scoreboard(rows: list[StatsRow]) -> dict:
     """
     Per method: calls with a verdict, how many were right, accuracy (hidden under MIN_SCORED_FOR_PERCENT)
@@ -604,4 +696,5 @@ def build_scoreboard(rows: list[StatsRow]) -> dict:
     methods["news"]["no_call"] = len(abstained)
     methods["news"]["no_call_floor"] = floor                       # abstained on the evidence floor (FIX A3)
     methods["news"]["no_call_weak_lean"] = len(abstained) - floor  # abstained on |lean| under the threshold
-    return {"methods": methods, "min_for_percent": MIN_SCORED_FOR_PERCENT, "in_line_baseline": in_line_baseline}
+    return {"methods": methods, "min_for_percent": MIN_SCORED_FOR_PERCENT, "in_line_baseline": in_line_baseline,
+            "odds": build_odds_score(rows)}

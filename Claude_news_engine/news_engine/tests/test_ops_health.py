@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from alerting import store as alerting_store
-from data_layer.tier1_events import TIER1_FORMULA_SOURCE, TIER1_MARKET_IMPLIED_SOURCE
+from data_layer.tier1_events import TIER1_FORMULA_SOURCE, TIER1_MARKET_IMPLIED_SOURCE, TIER1_ODDS_SOURCE
 from ops import health
 from ops import state as ops_state
 from scoring import backtest_store as bs
@@ -179,6 +179,35 @@ def test_missed_release_detail_lists_three_then_counts_the_rest(c):
     assert item.status == "red"
     assert item.detail.count("ISM Services PMI") == 3
     assert item.detail.endswith("and 2 more")
+
+
+def _odds_row(c, title: str, event_time: str, logged_at: str, instrument: str = "*") -> None:
+    c.bt.execute(
+        "INSERT INTO tier1_predictions (event_title, instrument, event_time_utc, value, confidence, source, "
+        "predicted_direction, logged_at_utc, p_higher, p_source, p_status) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (title, instrument, event_time, "Kalshi X odds", "Guessing", TIER1_ODDS_SOURCE, "neutral", logged_at, 0.28,
+         "kalshi_ladder", "one_sided"))
+    c.bt.commit()
+
+
+def test_odds_rows_never_change_a_health_state(c):
+    """Odds are not calls: a missed or due release, the research heartbeat and the late check read as without them."""
+    _clean_feeds(c)
+    missed, due = "2026-10-15T14:00:00+00:00", "2026-10-21T06:00:00+00:00"
+    _event(c, "ISM Services PMI", missed)
+    _event(c, "FOMC Statement", due)
+    _event(c, "CPI m/m", due)
+    covered = "2026-10-20T18:00:00+00:00"                    # has a call, its 24 h late check is still missing
+    _event(c, "FOMC Meeting Minutes", covered)
+    _tier1_call(c, "FOMC Meeting Minutes", covered, "2026-10-17T08:00:00+00:00")
+    before = _build(c)
+    assert before["tier1_research"].status == "red" and "late check missing" in before["tier1_research"].detail
+    for instrument in ("*", "XAUUSD"):
+        _odds_row(c, "ISM Services PMI", missed, "2026-10-15T05:00:00+00:00", instrument)
+        for title in ("FOMC Statement", "CPI m/m"):
+            _odds_row(c, title, due, "2026-10-20T05:00:00+00:00", instrument)
+        _odds_row(c, "FOMC Meeting Minutes", covered, "2026-10-20T05:00:00+00:00", instrument)
+    assert _build(c) == before
 
 
 def test_tier1_research_amber_when_a_release_within_24h_has_no_call(c):

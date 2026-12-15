@@ -560,6 +560,14 @@ def _detail_dict(d):
     }
 
 
+def _odds_dict(o):
+    """Display-only market odds of one release; the Brier scores leave only through the scoreboard's own line."""
+    if o is None:
+        return None
+    return {"p_higher": o.p_higher, "p_in_line": o.p_in_line, "p_lower": o.p_lower, "status": o.status,
+            "forecast_text": o.forecast_text, "read_at_utc": o.read_at_utc, "ungraded": o.ungraded}
+
+
 def _stats_row_dict(r):
     return {
         "event_title": r.event_title, "event_time_utc": r.event_time_utc.isoformat(),
@@ -572,6 +580,7 @@ def _stats_row_dict(r):
         "impact_inferred": r.impact_inferred, "impact_bucket": r.impact_bucket,
         "agreement": r.agreement, "tier1_tier": r.tier1_tier, "news_call": r.news_call,
         "news_no_call_reason": r.news_no_call_reason, "news_low_trust": r.news_low_trust,
+        "odds": _odds_dict(r.odds),
     }
 
 
@@ -617,11 +626,14 @@ def get_stats_chart():
 
 @app.route("/api/stats/scoreboard", methods=["GET"])
 def get_stats_scoreboard():
+    event = request.args.get("event")
     with _stats_conns() as (dash, bt):
-        rows = stats_service.build_rows(dash, bt, year=_int_arg("year"), month=_int_arg("month"),
-                                        event_title=request.args.get("event"), brent_series_fn=lambda: None,
-                                        impacts=_impacts_arg())
-    return jsonify({**stats_service.build_scoreboard(rows), "footnote": STATS_FOOTNOTE})
+        all_rows = stats_service.build_rows(dash, bt, year=_int_arg("year"), month=_int_arg("month"),
+                                            brent_series_fn=lambda: None, impacts=_impacts_arg())
+    rows = all_rows if event is None else [r for r in all_rows if r.event_title == event]
+    # One title prints about 12 times a year, so the odds line also pools every title under the same filters.
+    return jsonify({**stats_service.build_scoreboard(rows), "odds_all": stats_service.build_odds_score(all_rows),
+                    "footnote": STATS_FOOTNOTE})
 
 
 # --- Market reaction sub-tab: explicit serializers over webapp.reaction_service (read-only) ---------------------
