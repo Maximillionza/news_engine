@@ -562,3 +562,16 @@ test("the news brief card shows n and the note", () => {
   assert.ok(html.includes("n=4") && html.includes(NEWS_LOW_TRUST_NOTE));
   assert.ok(!briefCardHtml(row, "tier1", DISC).includes("n=4"));
 });
+
+// ---- display-only market odds: their own line (2026-12-15) ----
+test("scoreboard: odds are 'too few' under 20 prints, then Brier against the base rate; absent without the field", () => {
+  const few = { prints: 4, min_prints: 20, shown: false, brier: null, base_brier: null, one_sided: 1, forecast_changed: 0 };
+  const enough = { prints: 24, min_prints: 20, shown: true, brier: 0.6123, base_brier: 0.6656, one_sided: 2, forecast_changed: 1 };
+  const html = scoreboardHtml({ ...SB, odds: few, odds_all: enough }, "%");
+  assert.ok(html.includes("Kalshi odds (display only, not part of any call)"));
+  assert.ok(html.includes("This event: too few prints (4 of 20)") && html.includes("1 one-sided, not graded"));
+  assert.ok(html.includes("All events: Brier 0.61 vs 0.67 for the base rate on 24 prints"));
+  assert.ok(html.includes("2 one-sided, 1 with a later forecast, not graded") && html.includes("lower is better"));
+  assert.ok(html.includes("5 of 8") && html.includes("15 of 25 (60%)"));       // the methods are untouched
+  assert.ok(!scoreboardHtml(SB, "%").includes("Kalshi odds"));
+});

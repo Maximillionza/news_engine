@@ -30,12 +30,15 @@ from webapp.symbols import classify_symbol, usd_sign
 from scoring.backtest_store import (
     get_pre_release_latest_two_predictions_bulk, get_latest_print_predictions_bulk,
     get_latest_kalshi_reads_bulk, get_latest_tier1_predictions_bulk, get_latest_tier1_late_checks_bulk,
+    get_latest_tier1_odds_bulk,
     get_last_check_utc, Prediction,
 )
 from webapp.reconciliation import reconcile_group
 from webapp.conflict import compute_tier1_sentiment_conflict
 from data_layer.tier1_events import tier1_row_tier
+from webapp.tier1_odds_view import odds_payload
 from data_layer.event_title_mapping import resolve_methodology_label
+from data_layer.direction_evidence import direction_note
 from data_layer.subject_rules import news_low_trust
 from data_layer.event_symbol_relevance import get_relevance, RelevanceStatus
 from data_layer.event_symbol_magnitude import get_magnitude, MagnitudeTier
@@ -134,6 +137,15 @@ def _tier1_prediction_dict(tier1_row, late_check_row=None) -> dict:
         "tier": tier1_row_tier(tier1_row.source, tier1_row.value, tier1_row.event_title),
         "late_check": late_check,
     }
+
+
+def _tier1_odds_by_occurrence(backtest_conn, event_titles: list[str]) -> dict:
+    """Newest pre-release odds row per (title, event_time). Display only, so a broken lookup shows no odds."""
+    try:
+        return get_latest_tier1_odds_bulk(backtest_conn, event_titles)
+    except Exception:  # noqa: BLE001 -- fail open, same rule as the Tier 1 lookups
+        logger.warning("get_latest_tier1_odds_bulk failed for this cycle", exc_info=True)
+        return {}
 
 
 def _trend_instrument_lean(event_title: str, trend_direction: str, usd_relationship: Optional[str]) -> Optional[str]:
@@ -302,6 +314,7 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
     except Exception:
         logger.warning("get_latest_tier1_late_checks_bulk failed for this cycle", exc_info=True)
         tier1_late_checks_by_occurrence = {}
+    tier1_odds_by_occurrence = _tier1_odds_by_occurrence(backtest_conn, event_titles)
 
     predictions = []
     for ticker in symbols:
@@ -440,6 +453,11 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
                 if tier1_row is not None else None
             )
 
+            # Market odds beside the call (2026-12-15). A separate field on purpose: tier1_prediction, the
+            # conflict flag and the downgrade below never see them.
+            tier1_odds = odds_payload(
+                tier1_odds_by_occurrence.get((event["title"], event_time_key)), event["forecast"])
+
             # Confidence-only downgrade (never predicted_direction, never
             # the stored Tier1Prediction row) applied fresh per request,
             # driven by the shipped event_symbol_relevance/
@@ -475,7 +493,8 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
             # recompute counts as "something to say" even when `latest`
             # itself is still the stale pending row).
             if (latest is None and recomputed is None and article_prediction is None and print_prediction is None
-                    and trend_signal is None and kalshi_read is None and tier1_prediction is None):
+                    and trend_signal is None and kalshi_read is None and tier1_prediction is None
+                    and tier1_odds is None):
                 continue
 
             if recomputed is not None:
@@ -501,10 +520,12 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
                 "trend_signal": trend_signal,
                 "kalshi_read": kalshi_read,
                 "tier1_prediction": tier1_prediction,
+                "tier1_odds": tier1_odds,
                 "tier1_sentiment_conflict": None,  # computed below, after reconciliation settles article_prediction's final value
                 "tier1_confidence_downgrade": tier1_confidence_downgrade,
                 "relevance_magnitude_note": relevance_magnitude_note,
                 "news_low_trust": news_low_trust(event["title"]),   # FIX B1: News = article tone, not policy stance
+                "direction_note": direction_note(event["title"], ticker),   # label only, every direction above is as stored
             })
 
         for time_key, predictions_by_title in accumulator_predictions_by_time_and_title.items():

@@ -115,7 +115,7 @@ def remove_symbol(ticker: str):
 @app.route("/api/calendar", methods=["GET"])
 def get_calendar():
     # No live fetch here at all — webapp/scheduler.py's background loop is
-    # the SOLE calendar fetcher (see its module docstring); this route just
+    # the SOLE writer of the calendar snapshot (see its comments); this route just
     # reads whatever it last persisted, instantly, regardless of the live
     # feed's health right now. `error` here means "nothing has ever been
     # fetched successfully yet" (fresh install, scheduler hasn't completed
@@ -291,6 +291,7 @@ def get_calendar_for_date(date_str: str):
                     "probability": latest.probability if latest else None,
                     "article_prediction": article_prediction,
                     "print_prediction": print_prediction,
+                    "direction_note": direction_note(event["title"], ticker),
                 }
 
         result_events.append({
@@ -367,6 +368,7 @@ def get_article_prediction_history_route(symbol: str):
             }
             for r in runs
         ],
+        "direction_note": direction_note(event_title, symbol.strip().upper()),
     })
 
 
@@ -385,6 +387,7 @@ def get_print_call_history():
                 "source": r.source,
                 "tier1_conflict": r.tier1_conflict,
                 "tier1_prediction": r.tier1_prediction,
+                "direction_note": direction_note(r.event_title, r.instrument),
             }
             for r in rows
         ],
@@ -396,6 +399,7 @@ def get_print_call_history():
 from typing import Mapping  # noqa: E402
 from alerting import lean_grading  # noqa: E402
 from config.settings import LOCAL_TZ  # noqa: E402
+from data_layer.direction_evidence import direction_note, direction_notes  # noqa: E402
 from data_layer.subject_rules import news_low_trust  # noqa: E402
 
 # B10 (2026-10-28) K13: the tab takes SAST calendar days, inclusive. Default: today and the 6 days before.
@@ -560,6 +564,14 @@ def _detail_dict(d):
     }
 
 
+def _odds_dict(o):
+    """Display-only market odds of one release; the Brier scores leave only through the scoreboard's own line."""
+    if o is None:
+        return None
+    return {"p_higher": o.p_higher, "p_in_line": o.p_in_line, "p_lower": o.p_lower, "status": o.status,
+            "forecast_text": o.forecast_text, "read_at_utc": o.read_at_utc, "ungraded": o.ungraded}
+
+
 def _stats_row_dict(r):
     return {
         "event_title": r.event_title, "event_time_utc": r.event_time_utc.isoformat(),
@@ -572,6 +584,8 @@ def _stats_row_dict(r):
         "impact_inferred": r.impact_inferred, "impact_bucket": r.impact_bucket,
         "agreement": r.agreement, "tier1_tier": r.tier1_tier, "news_call": r.news_call,
         "news_no_call_reason": r.news_no_call_reason, "news_low_trust": r.news_low_trust,
+        "odds": _odds_dict(r.odds),
+        "direction_notes": direction_notes(r.event_title, stats_service.TRACKED_SYMBOLS),   # keyed like the leans
     }
 
 
@@ -617,11 +631,14 @@ def get_stats_chart():
 
 @app.route("/api/stats/scoreboard", methods=["GET"])
 def get_stats_scoreboard():
+    event = request.args.get("event")
     with _stats_conns() as (dash, bt):
-        rows = stats_service.build_rows(dash, bt, year=_int_arg("year"), month=_int_arg("month"),
-                                        event_title=request.args.get("event"), brent_series_fn=lambda: None,
-                                        impacts=_impacts_arg())
-    return jsonify({**stats_service.build_scoreboard(rows), "footnote": STATS_FOOTNOTE})
+        all_rows = stats_service.build_rows(dash, bt, year=_int_arg("year"), month=_int_arg("month"),
+                                            brent_series_fn=lambda: None, impacts=_impacts_arg())
+    rows = all_rows if event is None else [r for r in all_rows if r.event_title == event]
+    # One title prints about 12 times a year, so the odds line also pools every title under the same filters.
+    return jsonify({**stats_service.build_scoreboard(rows), "odds_all": stats_service.build_odds_score(all_rows),
+                    "footnote": STATS_FOOTNOTE})
 
 
 # --- Market reaction sub-tab: explicit serializers over webapp.reaction_service (read-only) ---------------------
@@ -646,13 +663,14 @@ def _leaderboard_row_dict(r):
     }
 
 
-def _reaction_release_dict(r):
+def _reaction_release_dict(r, instrument):
     return {
         "event_time_utc": r["event_time_utc"], "move": r["move"], "move_pct": r["move_pct"],
         "threshold": r["threshold"], "reaction": r["reaction"], "lean": r["lean"], "credit": r["credit"],
         "cluster_size": r["cluster_size"], "hidden_in_cluster": r["hidden_in_cluster"],
         "cluster": [{"event_title": m["event_title"], "lean": m["lean"], "credit": m["credit"],
-                     "impact_effective": m["impact_effective"]} for m in r["cluster"]],
+                     "impact_effective": m["impact_effective"],
+                     "direction_note": direction_note(m["event_title"], instrument)} for m in r["cluster"]],
         "engine_call": (None if r["engine_call"] is None
                         else {"method": r["engine_call"]["method"], "verdict": r["engine_call"]["verdict"]}),
         "note": r["note"],
@@ -703,7 +721,8 @@ def get_reaction_releases():
         payload = reaction_service.build_event_releases(
             dash, bt, instrument, event, _impacts_arg(), _int_arg("year"), _int_arg("month"))
     return jsonify({"event_title": payload["event_title"], "instrument": payload["instrument"],
-                    "releases": [_reaction_release_dict(r) for r in payload["releases"]]})
+                    "direction_note": direction_note(payload["event_title"], payload["instrument"]),
+                    "releases": [_reaction_release_dict(r, payload["instrument"]) for r in payload["releases"]]})
 
 
 @app.route("/api/stats/components/<metric>", methods=["GET"])

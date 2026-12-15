@@ -28,12 +28,12 @@ from webapp.scheduler's, see that function for why): hourly baseline once
 an event enters its pre-event window, tighter (15min) the day of the
 event, tightest (5min) in the final hour. A rolling-24h budget of runs
 (DAILY_CHECK_BUDGET_THRESHOLD; see _RunCheck) throttles the hourly/day-of-event
-tiers back to a 3-hour floor when runs get too frequent; it limits run
+tiers back to a 1-hour floor when runs get too frequent; it limits run
 frequency, not Alpha Vantage credits. The final-hour tier is always exempt.
 An event more than POST_RELEASE_GRACE_MINUTES past its release sets no tier
 at all (2026-12-15). A calendar fetch refused by FF's shared cooldown (or any
-other fetch failure) runs on the last good calendar if it is at most
-CALENDAR_CACHE_MAX_AGE_SECONDS old, so the 5-minute final tier actually runs.
+other fetch failure) runs on the last good download by ANY process if it is at
+most CALENDAR_CACHE_MAX_AGE_SECONDS old, so the 5-minute final tier actually runs.
 Whether a check actually gets WRITTEN to scoring/backtest_store.py's log
 is a completely separate decision, gated purely by _is_material_change()
 — a direction flip (contradicts), or a same-direction move of at least
@@ -71,8 +71,8 @@ from config.settings import (
 )
 from data_layer.calendar_feed import (
     EconomicEvent, fetch_calendar, filter_relevant_events, events_in_pre_window,
-    _parse_numeric,
-    tick_of,
+    _parse_numeric, FetchCooldownError, get_last_successful_fetch_age_seconds, seconds_until_cooldown_retry,
+    tick_of, load_shared_calendar, CALENDAR_CACHE_MAX_AGE_SECONDS,
 )
 from data_layer.event_context import build_event_news_bundle
 from data_layer.rss_sources import build_all_preview_sources
@@ -109,10 +109,10 @@ ACCUMULATOR_FALLBACK_INTERVAL_SECONDS = 15 * 60
 # (calendar_feed.MIN_FETCH_INTERVAL_SECONDS), but the final tier wakes every
 # 300 s, so every other final-hour fetch raised FetchCooldownError and the
 # run was dropped: 2-3 final-hour runs per release instead of ~12. A failed
-# fetch now runs on this list while it is at most 30 minutes old. A
-# last-minute FF reschedule can be missed for that long; any good fetch
-# refreshes it at once.
-CALENDAR_CACHE_MAX_AGE_SECONDS = 30 * 60
+# fetch now runs on the newer of this list and the shared copy of the last
+# download by any process (calendar_feed.load_shared_calendar), while that is
+# at most CALENDAR_CACHE_MAX_AGE_SECONDS (30 minutes) old. A last-minute FF
+# reschedule can be missed for that long; any good fetch refreshes it at once.
 _calendar_cache: Optional[tuple[dt.datetime, list[EconomicEvent]]] = None
 
 # The accumulator's OWN polling cadence — deliberately decoupled from
@@ -133,18 +133,18 @@ FINAL_WINDOW_HOURS = 1
 # POST_RELEASE_GRACE_MINUTES after a release. See that constant's comment
 # in config/settings.py for the live bug this caused.
 
-# Run-frequency budget: hourly/day-of-event checking is a real, deliberate
-# increase in article-fetch volume (see module docstring). Once
-# DAILY_CHECK_BUDGET_THRESHOLD runs have happened in the last 24h, further
-# hourly/day-of-event checks back off to BUDGET_FALLBACK_INTERVAL_SECONDS
-# until the rolling window frees up again, rather than going fully silent.
+# Run-frequency budget: once DAILY_CHECK_BUDGET_THRESHOLD runs have happened in
+# the last 24h, hourly/day-of-event checks run no closer together than
+# BUDGET_FALLBACK_INTERVAL_SECONDS until the rolling window frees up again.
 # Never applied to FINAL_INTERVAL_SECONDS — missing the check right before a
-# release is worse than a little extra spend. This is NOT a guard on Alpha
-# Vantage's 25/day quota: check_log counts runs (fix-five, 2026-11-06) while
-# Alpha Vantage is fetched once per active event per run. The value 20 dates
-# from when it was sized as that quota less ~20%; the owner kept it.
+# release is worse than a little extra spend. The floor was 3 hours until
+# 2026-12-15 (owner approved): the 15-minute tier spends 20 runs in 5 hours, so
+# every release day sat in 3-hour gaps. At 1 hour it equals the hourly tier, so
+# only the 15-minute tier is slowed. This is NOT a guard on Alpha Vantage's
+# quota: check_log counts runs, not fetches (fix-five, 2026-11-06). The 20 was
+# once sized as that 25/day quota less ~20%; the owner kept it.
 DAILY_CHECK_BUDGET_THRESHOLD = 20
-BUDGET_FALLBACK_INTERVAL_SECONDS = 3 * 60 * 60
+BUDGET_FALLBACK_INTERVAL_SECONDS = 60 * 60
 
 # How many article contributions get attached to a recorded prediction as
 # "why did this call change" context (2026-08-17) — see
@@ -534,7 +534,7 @@ def compute_accumulator_interval_seconds(
     see DAILY_CHECK_BUDGET_THRESHOLD above for how it throttles the result.
     Whatever the tier, the loop wakes no later than the start of the next
     unresolved event's final window, so no sleep can carry it past a release
-    (2026-11-06: a 3-hour back-off at 10:36 UTC slept through a 13:30 UTC print).
+    (2026-11-06: the 3-hour back-off of the time, at 10:36 UTC, slept through a 13:30 UTC print).
     """
     if not events:
         return FAR_INTERVAL_SECONDS
@@ -766,18 +766,41 @@ def score_and_record_event(
     return results
 
 
-def _usable_cached_calendar(now: dt.datetime) -> Optional[tuple[float, list[EconomicEvent]]]:
-    """(age in seconds, all events) of the cached calendar if it is at most CALENDAR_CACHE_MAX_AGE_SECONDS old, else None."""
-    if _calendar_cache is None:
-        return None
-    fetched_at, all_events = _calendar_cache
-    age_seconds = (now - fetched_at).total_seconds()
-    if not 0 <= age_seconds <= CALENDAR_CACHE_MAX_AGE_SECONDS:
-        return None
-    return age_seconds, all_events
+def _usable_cached_calendar(
+    now: dt.datetime, shared: Optional[tuple[dt.datetime, list[EconomicEvent]]],
+) -> Optional[tuple[str, dt.datetime, list[EconomicEvent]]]:
+    """
+    (where from, fetched at, all events) of the newer of this process's cached calendar and `shared` (already
+    age-checked by load_shared_calendar), or None when neither is at most CALENDAR_CACHE_MAX_AGE_SECONDS old.
+    """
+    cached = _calendar_cache
+    if cached is not None and not 0 <= (now - cached[0]).total_seconds() <= CALENDAR_CACHE_MAX_AGE_SECONDS:
+        cached = None
+    if shared is not None and (cached is None or shared[0] > cached[0]):
+        return "shared", *shared
+    return None if cached is None else ("cached", *cached)
+
+
+# 2026-12-15: after two restarts the cold-cache retries (a flat 15 minutes) landed inside the shared FF cooldown
+# twice, and nothing was scored for 37 minutes. A refusal is not an outage, so it retries this long after the cooldown
+# ends. Far shorter than webapp/scheduler.py's COOLDOWN_RETRY_PAD_SECONDS, so the accumulator gets that slot first.
+# Since the shared calendar copy this is only reached when neither copy is usable (the other process's download
+# failed, is still running, or could not be saved).
+COOLDOWN_RETRY_PAD_SECONDS = 5
+_refused_by_cooldown: bool = False  # the last skipped cycle was an FF cooldown refusal, not a failed request
 
 
 def _fallback_interval_seconds() -> int:
+    """Sleep after a skipped cycle: until the FF cooldown ends if that refused it (or briefly, while the other
+    process may still be downloading), never later than the tier."""
+    tier_seconds = _failed_fetch_interval_seconds()
+    if not _refused_by_cooldown:
+        return tier_seconds
+    return min(tier_seconds, seconds_until_cooldown_retry(
+        get_last_successful_fetch_age_seconds(), COOLDOWN_RETRY_PAD_SECONDS))
+
+
+def _failed_fetch_interval_seconds() -> int:
     """
     Sleep after a failed cycle: the flat fallback, shortened to the tier the
     last cached calendar implies (any age; it only times the retry). A cold
@@ -813,10 +836,12 @@ def run_accumulator_cycle(
     """
     Returns the fetched high-impact events on success (the caller uses
     this to pick the next adaptive poll interval), or None if the
-    calendar fetch failed and no cached calendar is usable (2026-12-15:
-    see CALENDAR_CACHE_MAX_AGE_SECONDS).
+    calendar fetch failed and neither this process's cached calendar nor the
+    shared copy is usable (2026-12-15: see CALENDAR_CACHE_MAX_AGE_SECONDS).
     """
-    global _calendar_cache
+    global _calendar_cache, _refused_by_cooldown
+    _refused_by_cooldown = False
+    given_now = now  # None live: the shared copy may be stamped after this cycle's own `now`
     now = now or dt.datetime.now(dt.timezone.utc)
     conn = get_connection(db_path)
     try:
@@ -824,7 +849,8 @@ def run_accumulator_cycle(
             all_events = fetch_calendar("thisweek")
             _calendar_cache = (now, all_events)
         except Exception as exc:  # noqa: BLE001 — a failed fetch must not crash the loop
-            cached = _usable_cached_calendar(now)
+            cached = _usable_cached_calendar(
+                now, load_shared_calendar(CALENDAR_CACHE_MAX_AGE_SECONDS, now=given_now))
             if cached is None:
                 # 2026-12-15 review: say plainly that this wake scored nothing (no
                 # heartbeat either), and how stale the cache is, so a run of these
@@ -834,12 +860,14 @@ def run_accumulator_cycle(
                     cache_note = "no cached calendar"
                 else:
                     cache_note = f"cached calendar is {(now - _calendar_cache[0]).total_seconds():.0f}s old"
-                print(f"[backtest_accumulator] WARNING: calendar fetch failed ({exc}); {cache_note} "
-                      f"(max {CALENDAR_CACHE_MAX_AGE_SECONDS}s) - cycle skipped, nothing scored")
+                print(f"[backtest_accumulator] WARNING: calendar fetch failed ({exc}); {cache_note}, "
+                      f"no usable shared copy (max {CALENDAR_CACHE_MAX_AGE_SECONDS}s) - cycle skipped, nothing scored")
+                _refused_by_cooldown = isinstance(exc, FetchCooldownError)
                 return None
-            age_seconds, all_events = cached
+            source, fetched_at, all_events = cached
+            _calendar_cache = (fetched_at, all_events)
             print(f"[backtest_accumulator] calendar fetch skipped ({type(exc).__name__}); "
-                  f"using cached calendar from {age_seconds:.0f}s ago")
+                  f"using {source} calendar from {max(0.0, (now - fetched_at).total_seconds()):.0f}s ago")
 
         # High-impact only (default), plus a curated allowlist of specific
         # Medium-impact titles worth the article-fetch budget (see
@@ -905,7 +933,7 @@ def run_accumulator_iteration(instruments: list[str]) -> int:
             interval = compute_accumulator_interval_seconds(events, now=now, recent_check_count=recent_checks)
             # The budget stretched this sleep only if it beats the same call with no
             # checks counted. Interval size can't tell: the final-window cap can cut a
-            # back-off below 3 hours, and the far tier is over 3 hours with no budget involved.
+            # back-off below the floor, and the far tier is above it with no budget involved.
             if interval > compute_accumulator_interval_seconds(events, now=now):
                 print(f"[backtest_accumulator] check budget: {recent_checks} in the last 24h — backing off to {interval}s")
     except Exception as exc:  # noqa: BLE001 — the loop must survive any unhandled error

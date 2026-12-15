@@ -144,6 +144,10 @@ nav .tab-btn.active { background: #222; color: #fff; border-color: #222; }
 .tier1-prediction.bullish { background: rgba(46, 125, 50, 0.10); color: var(--bullish); border: 1px solid rgba(46, 125, 50, 0.3); }
 .tier1-prediction.bearish { background: rgba(198, 40, 40, 0.10); color: var(--bearish); border: 1px solid rgba(198, 40, 40, 0.3); }
 .tier1-prediction.neutral { background: rgba(136, 136, 136, 0.10); color: var(--neutral); border: 1px solid rgba(136, 136, 136, 0.3); }
+/* Display-only market odds: dashed and uncoloured on purpose, so it never reads as a buy or sell call. */
+.tier1-odds { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; text-align: center; border: 1px dashed rgba(136, 136, 136, 0.5); }
+.other-event-tier1-odds { font-size: 12px; opacity: 0.85; }
+.stats-odds { margin-top: 8px; }
 /* Same warning palette as .article-prediction-conflict — same visual
    language for "a real disagreement exists here," different underlying
    question (Tier 1 vs sentiment itself, not co-released sentiment
@@ -155,6 +159,8 @@ nav .tab-btn.active { background: #222; color: #fff; border-color: #222; }
    cross-system disagreement). */
 .tier1-confidence-downgrade { margin-top: 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; text-align: center; background: rgba(255, 152, 0, 0.12); border: 1px solid rgba(255, 152, 0, 0.4); color: #ef6c00; }
 .relevance-magnitude-note { margin-top: 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; text-align: center; background: rgba(255, 152, 0, 0.12); border: 1px solid rgba(255, 152, 0, 0.4); color: #ef6c00; }
+.direction-note { margin-top: 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; text-align: center; background: rgba(255, 152, 0, 0.12); border: 1px solid rgba(255, 152, 0, 0.4); color: #ef6c00; }
+.direction-note-inline { font-size: 11px; color: #ef6c00; }
 .low-signal-warning { margin-top: 4px; padding: 4px 8px; border-radius: 6px; font-size: 11px; background: rgba(255, 152, 0, 0.12); border: 1px solid rgba(255, 152, 0, 0.4); color: #ef6c00; }
 
 .other-events { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
@@ -185,6 +191,8 @@ nav .tab-btn.active { background: #222; color: #fff; border-color: #222; }
 .other-event-tier1-conflict { flex-basis: 100%; font-size: 11px; margin-top: 2px; color: #ef6c00; }
 .other-event-tier1-downgrade { flex-basis: 100%; font-size: 11px; margin-top: 2px; color: #ef6c00; }
 .other-event-relevance-magnitude { flex-basis: 100%; font-size: 11px; margin-top: 2px; color: #ef6c00; }
+
+.other-event-direction-note { flex-basis: 100%; font-size: 11px; margin-top: 2px; color: #ef6c00; }
 
 .day-strip { display: flex; gap: 4px; margin-top: 14px; overflow-x: auto; }
 .day-cell { flex: 0 0 auto; padding: 6px 8px; font-size: 11px; text-align: center; border-radius: 6px; border: 1px solid transparent; background: #f0f0f0; }

@@ -212,6 +212,8 @@ function renderHistoryTable(rows) {
     const tier1Badge = r.tier1_prediction
       ? ` <span style="color:${r.tier1_conflict ? "#ef6c00" : "#555"};font-size:11px;font-weight:bold">${r.tier1_conflict ? "⚠ " : ""}Tier 1: ${escapeHtml(r.tier1_prediction.predicted_direction)} (${escapeHtml(r.tier1_prediction.confidence)})</span>`
       : "";
+    // One label for the whole cell: it covers the sentiment call and the Tier 1 badge, both shown as stored.
+    const directionNote = r.direction_note ? `<div class="direction-note-inline">${escapeHtml(r.direction_note)}</div>` : "";
     // Batch 10 (dashboard-review-2026-09-11.md live UI walkthrough):
     // "Confirmed" read ambiguously as "the actual print is confirmed"
     // rather than "the prediction was correct" — display-only relabel,
@@ -251,7 +253,7 @@ function renderHistoryTable(rows) {
       <td>${escapeHtml(r.previous ?? "—")}</td>
       <td>${escapeHtml(r.forecast ?? "—")}</td>
       <td>${actualCell}</td>
-      <td>${predictionLabel} <span class="${confidenceColorClass(Math.round(r.ne_confidence * 100))}" style="font-size:11px">(${Math.round(r.ne_confidence * 100)}% conf.)</span>${tier1Badge}</td>
+      <td>${predictionLabel} <span class="${confidenceColorClass(Math.round(r.ne_confidence * 100))}" style="font-size:11px">(${Math.round(r.ne_confidence * 100)}% conf.)</span>${tier1Badge}${directionNote}</td>
       <td>${outcomeLabel}</td>
     </tr>${r.instrument ? `<tr class="history-drill-row" id="${drillId}" style="display:none"><td colspan="7"><div class="history-panel" data-loaded="false">Loading…</div></td></tr>` : ""}`;
   }).join("");
@@ -285,5 +287,5 @@ document.getElementById("history-tbody").addEventListener("click", async (e) => 
   const progression = data.progression || [];
   panel.innerHTML = progression.length === 0
     ? "<div class=\"meta-text\">No article-based read recorded before this release.</div>"
-    : progression.map((entry, i) => articleProgressionEntryHtml(entry, i === 0)).join("");
+    : progression.map((entry, i) => articleProgressionEntryHtml(entry, i === 0, data.direction_note)).join("");
 });

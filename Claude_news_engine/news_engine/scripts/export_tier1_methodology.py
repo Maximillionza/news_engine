@@ -73,8 +73,8 @@ SECTIONS: dict[str, dict] = {
             "it) is context for reading a miss, not an input to the call. The research task never logs this title."
         ),
         "rejected": [
-            "PPI as a lead for CPI: the release-timing lead is certain, but the strength and lag of the pass-through "
-            "rest on a secondary source only (Tier 2).",
+            "PPI as a lead for CPI: there is no release-timing lead (CPI came first in 11 of 12 cycles in 2026), and "
+            "the strength and lag of the pass-through rest on a secondary source only (Tier 2).",
             "A single region's prices-paid print on its own: noisy; only the 5-district average is used.",
         ],
         "confidence": (
@@ -179,8 +179,8 @@ SECTIONS: dict[str, dict] = {
         "titles": ["ISM Manufacturing PMI"],
         "rule": (
             "Market-implied tier, not researched. The call is the Kalshi KXISMPMI ladder, ticketed by the reference "
-            "month (the month before the release); its markets are \"greater or equal\" and are read as \"above\" "
-            "(outcomes step 0.1, so the difference is immaterial). The workbook's method below (the regional Federal "
+            "month (the month before the release); its markets are \"greater or equal\" (\"at least "
+            "X\"), so each strike is placed half a 0.1 step below X. The workbook's method below (the regional Federal "
             "Reserve manufacturing survey average that Yardeni Research says closely tracks the national PMI) is "
             "context for reading a miss, not an input. The research task never logs this title."
         ),
@@ -298,7 +298,11 @@ _INTRO = [
     "strike), made non-increasing in the strike by a running minimum. The implied median is where that curve "
     "crosses 50%: linear between the two strikes around the crossing, or the first strike at or below 50% for "
     "the discrete Fed Funds ladder (KXFED; rates move in 25 bp steps, so interpolating a priced hike would land "
-    "between two possible outcomes). The median is compared with the forecast with the same one-rounding-step "
+    "between two possible outcomes). Half-step correction (2026-12-15): figures are published in fixed steps (0.1, or "
+    "1K for NFP), so \"above X\" first pays at X + one step and is placed at X + half a step; \"at least X\" (KXISMPMI) "
+    "is placed at X - half a step; the discrete Fed Funds ladder is not moved. A release that already has a Kalshi "
+    "row without the correction keeps the old reading until it prints, stored rows are never rewritten, and a "
+    "corrected row says \"half-step corrected\" in its value. The median is compared with the forecast with the same one-rounding-step "
     "tolerance as the formula rule (hotter / in line / cooler), and each tracked instrument's direction comes "
     "from `market_lean` with the series' own surprise sign (higher = USD-bullish for all six). Confidence is "
     f"always \"{TIER1_MARKET_IMPLIED_CONFIDENCE}\" and the source is \"{TIER1_MARKET_IMPLIED_SOURCE}\". At "
@@ -308,6 +312,20 @@ _INTRO = [
     "there is no readable forecast, or no open event matches the release. The Stats tab scores a Kalshi row with "
     "the same series sign it was written with, so Federal Funds Rate and Advance GDP q/q are scored although the "
     "shared surprise map (and so the News method) leaves them out.",
+    "",
+    "Market odds beside the calls (display only, 2026-12-15): `webapp/tier1_odds.py` splits the same Kalshi ladder "
+    "three ways around the forecast, one published step wide: P(above), P(equal to the forecast at its published "
+    "precision), P(below), with the same liquidity rules. Covered: the six market-implied titles, CPI m/m (KXCPI) and "
+    "Core CPI m/m (KXCPICORE), where the Cleveland rule stays the graded call, and Unemployment Rate (KXU3), which has "
+    "odds only: no direction, never graded. CPI y/y, Core CPI y/y and Core PCE show no odds. When only one side of the "
+    "forecast has tradable strikes, only that side is stored and shown, and a release without a call stays a no call. "
+    "Non-Farm Employment Change is shown as above / below with no in-line band. Odds are separate rows (source "
+    "\"Kalshi odds (display only)\", instrument `*`, neutral / Guessing, columns `p_higher`, `p_in_line`, `p_lower`, "
+    "`p_source`, `p_status`), read before the release only; a new row is stored when the forecast or the status changes "
+    "or a probability moves 5 points or more. They never set a direction and never feed Combined, the conflict flag or "
+    "the news score. Stats grades them on their own line: the Brier score over the three outcomes beside the title's "
+    "own base rate from earlier releases, \"too few\" under 20 prints; one-sided odds and odds against a forecast that "
+    "later changed are counted but not graded.",
     "",
     "News evidence floor: `NEWS_CALL_MIN_ARTICLES = 3`, pre-registered 2026-11-03, never tuned on results. A News "
     "lean is a call only if |lean| >= 0.2 and it rests on at least 3 included articles with non-zero sentiment. "

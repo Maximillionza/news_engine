@@ -4,7 +4,7 @@ End-to-end live check.
 Fetches this week's high-impact USD calendar events from Forex Factory,
 and for any event currently inside its pre-event window, pulls news from
 the free RSS sources (Reuters, CNBC, Investing.com) — plus Alpha Vantage
-too, automatically, if ALPHA_VANTAGE_API_KEY is set in .env — and scores
+too, automatically, if it is enabled in config/settings.py with a key in .env — and scores
 XAUUSD.
 
 No API keys are required to start; this still runs RSS-only without one.
@@ -22,7 +22,7 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config.settings import ALPHA_VANTAGE_API_KEY
+from config.settings import ALPHA_VANTAGE_API_KEY, ALPHA_VANTAGE_ENABLED
 from data_layer.calendar_feed import fetch_calendar, filter_relevant_events, events_in_pre_window
 from data_layer.event_context import build_event_news_bundle
 from data_layer.rss_sources import build_all_preview_sources
@@ -45,7 +45,7 @@ def main():
 
     print(f"Events in active pre-event window: {len(active)}\n")
     sources = build_all_preview_sources()
-    source_note = "RSS + Alpha Vantage" if ALPHA_VANTAGE_API_KEY else "RSS only (no ALPHA_VANTAGE_API_KEY set)"
+    source_note = "RSS + Alpha Vantage" if ALPHA_VANTAGE_ENABLED and ALPHA_VANTAGE_API_KEY else "RSS only"
     print(f"Sources: {source_note}\n")
 
     for event in active:

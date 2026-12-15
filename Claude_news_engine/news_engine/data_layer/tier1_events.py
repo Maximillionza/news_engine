@@ -53,6 +53,17 @@ TIER1_MARKET_IMPLIED_SOURCE = "Kalshi market-implied"
 # A market price is a crowd's bet, not a certainty.
 TIER1_MARKET_IMPLIED_CONFIDENCE = "Likely"
 
+# Display-only odds rows on tier1_predictions (owner approved 2026-12-15, webapp/tier1_odds.py). They are never a
+# call: predicted_direction is the 'neutral' / "Guessing" no-call pair, and they carry TIER1_ODDS_INSTRUMENT because
+# a market's odds are the same for every instrument. Every reader of calls leaves this source out.
+TIER1_ODDS_SOURCE = "Kalshi odds (display only)"
+TIER1_ODDS_INSTRUMENT = "*"
+TIER1_ODDS_LADDER = "kalshi_ladder"                    # p_source: where the probabilities were read
+TIER1_ODDS_FULL = "full"                               # p_status: all three outcomes are priced
+TIER1_ODDS_ONE_SIDED = "one_sided"                     # p_status: only p_higher or only p_lower is priced
+# Titles outside TIER1_EVENTS that show odds but never get a direction and are never graded.
+TIER1_ODDS_ONLY_TITLES: tuple[str, ...] = ("Unemployment Rate",)
+
 # A value that opens with a FedWatch citation ("CME FedWatch (via ...", "FedWatch: ~91% hold"); a mid-text
 # mention ("... FedWatch hike odds rose") is not a citation of the call's basis.
 _FEDWATCH_LEADING_CITATION = re.compile(r"^\s*(?:CME\s+)?FedWatch\b", re.IGNORECASE)
@@ -86,7 +97,7 @@ def tier1_row_tier(source: str, value: Optional[str] = None, event_title: Option
     """
     if source == TIER1_FORMULA_SOURCE:
         return TIER1_FORMULA
-    if source == TIER1_MARKET_IMPLIED_SOURCE:
+    if source in (TIER1_MARKET_IMPLIED_SOURCE, TIER1_ODDS_SOURCE):
         return TIER1_MARKET_IMPLIED
     fedwatch_tier = TIER1_JUDGMENT if TIER1_EVENTS.get(event_title) == TIER1_JUDGMENT else TIER1_MARKET_IMPLIED
     if "fedwatch" in (source or "").lower():

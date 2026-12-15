@@ -5,7 +5,7 @@ import {
   buildArticlePredictionViewModel, buildTier1PredictionViewModel,
   buildTier1SentimentConflictViewModel, buildTier1ConfidenceDowngradeViewModel, buildEssenceArticleViewModel,
   buildOtherEventsViewModel, buildOtherTrackedEventsViewModel, buildCardViewModel, buildBreakdownPanelViewModel,
-  buildKalshiReadViewModel,
+  buildKalshiReadViewModel, buildTier1OddsViewModel,
 } from "./card-view-model.js";
 
 test("buildKalshiReadViewModel: a side read says 'likely' with that side's own probability", () => {
@@ -286,4 +286,72 @@ test("buildBreakdownPanelViewModel adds the low-trust note only for flagged even
   assert.ok(!plain.rows.some((r) => r.text.includes("article tone")));
   const empty = buildBreakdownPanelViewModel({ news_low_trust: true });
   assert.equal(empty.isEmpty, true);
+});
+
+// ---- display-only market odds beside the Tier 1 call (2026-12-15) ----
+const ODDS = { forecast_text: "0.3%", p_higher: 0.22, p_in_line: 0.38, p_lower: 0.40, status: "full", lean: null,
+  wording: "hot_cool", odds_only: false, read_at_utc: "2026-12-09T05:00:00+00:00" };
+const CALL = { confidence: "Likely", predicted_direction: "neutral", source: "Cleveland", value: "0.24%", tier: "formula" };
+
+test("odds: three outcomes, no clear side, source and SAST read time", () => {
+  assert.deepEqual(buildTier1OddsViewModel(ODDS, CALL), {
+    heading: "Odds vs 0.3%", split: "hotter 22% | in line 38% | cooler 40%", noCall: false, leanLabel: "No clear side",
+    note: null, source: "Market odds, Kalshi, read 2026-12-09 07:00 SAST",
+  });
+  assert.equal(buildTier1OddsViewModel({ ...ODDS, lean: "higher" }, CALL).leanLabel, "Leans hotter");
+  assert.equal(buildTier1OddsViewModel({ ...ODDS, lean: "in_line" }, CALL).leanLabel, "Leans in line");
+  assert.equal(buildTier1OddsViewModel(null, CALL), null);
+  assert.equal(buildTier1OddsViewModel(undefined, null), null);
+});
+
+test("odds: a one-sided ladder shows only the priced side, keeps NO CALL and names no lean", () => {
+  const vm = buildTier1OddsViewModel({ ...ODDS, forecast_text: "-0.1%", p_higher: 0.28, p_in_line: null, p_lower: null,
+    status: "one_sided" }, null);
+  assert.equal(vm.split, "hotter 28% | in line or cooler 72% (cannot be split)");
+  assert.equal(vm.noCall, true);
+  assert.equal(vm.leanLabel, null);
+  assert.equal(vm.note, "Kalshi has no usable strike to split the rest");
+  const top = buildTier1OddsViewModel({ ...ODDS, p_higher: null, p_in_line: null, p_lower: 0.7, status: "one_sided",
+    lean: "lower" }, null);
+  assert.equal(top.split, "cooler 70% | in line or hotter 30% (cannot be split)");
+  assert.equal(top.leanLabel, null);
+  assert.equal(top.note, "Kalshi has no usable strike to split the rest");
+});
+
+test("odds: a revised forecast is named as old and the lean is dropped", () => {
+  const vm = buildTier1OddsViewModel({ ...ODDS, lean: "higher", forecast_changed: true }, CALL);
+  assert.equal(vm.heading, "Odds vs old forecast 0.3%");
+  assert.equal(vm.leanLabel, null);
+  assert.equal(vm.split, "hotter 22% | in line 38% | cooler 40%");
+});
+
+test("odds: NFP is above/below only, with the exact-forecast chance as a note and no in-line band", () => {
+  const vm = buildTier1OddsViewModel({ ...ODDS, forecast_text: "92K", p_higher: 0.59, p_in_line: 0.01, p_lower: 0.40,
+    lean: "higher", wording: "above_below" }, CALL);
+  assert.equal(vm.split, "above 92K 59% | below 92K 40%");
+  assert.equal(vm.note, "Exactly 92K about 1%");
+  assert.equal(vm.leanLabel, "Leans hotter");
+});
+
+test("odds: Unemployment Rate shows odds only, never NO CALL and never a lean", () => {
+  const vm = buildTier1OddsViewModel({ ...ODDS, forecast_text: "4.2%", p_higher: 0.6, p_in_line: 0.3, p_lower: 0.1,
+    wording: "above_at_below", odds_only: true }, null);
+  assert.equal(vm.split, "above 4.2% 60% | at 4.2% 30% | below 4.2% 10%");
+  assert.equal(vm.noCall, false);
+  assert.equal(vm.leanLabel, null);
+});
+
+test("odds reach the card in both branches and the sibling rows, and never touch the call or a conflict", () => {
+  const event = (extra) => ({ event_title: "CPI m/m", event_time_utc: "2099-01-01T13:30:00+00:00", direction: "pending", ...extra });
+  const pending = buildCardViewModel({ symbol: "XAUUSD", symbol_class: "metal", events: [
+    event({ tier1_odds: ODDS }), event({ event_title: "Unemployment Rate", tier1_odds: { ...ODDS, odds_only: true } })] });
+  assert.equal(pending.tier1Odds.heading, "Odds vs 0.3%");
+  assert.equal(pending.tier1Prediction, null);
+  assert.equal(pending.tier1SentimentConflict, null);
+  assert.equal(pending.pendingHeading, "Awaiting essence score: CPI m/m");
+  assert.equal(pending.otherEvents.rows[0].tier1Odds.split, "hotter 22% | in line 38% | cooler 40%");
+  const resolved = buildCardViewModel({ symbol: "XAUUSD", symbol_class: "metal", events: [
+    event({ direction: "bullish", probability: 0.7, tier1_prediction: CALL, tier1_odds: ODDS })] });
+  assert.equal(resolved.tier1Odds.noCall, false);
+  assert.equal(resolved.tier1Prediction.directionLabel, buildTier1PredictionViewModel(CALL, "XAUUSD").directionLabel);
 });

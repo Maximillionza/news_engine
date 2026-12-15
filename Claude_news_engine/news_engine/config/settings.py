@@ -447,8 +447,8 @@ EVENT_REGISTRY: dict[str, dict] = {
 #   - PPI, Core PPI -> CPI m/m, CPI y/y, Core CPI m/m, Core CPI y/y: tabs
 #     POC_CPI_Leading_Indicators (Tier 2, Guessing) and
 #     POC_PPI_Leading_Indicators (pass-through strength and lag secondary-
-#     sourced only). The timing lead that tab calls certain is wrong too: CPI
-#     came first in 9 of 10 cycles in 2026.
+#     sourced only). There is no timing lead either: CPI came first in 11 of
+#     12 cycles in 2026 (that tab claimed the opposite until 2026-12-15).
 #   - CPI m/m, Core CPI m/m -> Core PCE Price Index m/m: tab POC_Core_PCE
 #     downgraded same-month CPI to Tier 2 after its July 2026 test failed.
 #   - CB Consumer Confidence, Prelim UoM Consumer Sentiment -> Retail Sales
@@ -1136,3 +1136,10 @@ PREDICTIONS_RECENT_RESOLVED_RETENTION_DAYS = 7
 # NewsAPI.org — free dev tier is development-only (no production use) and
 #               delayed, so it's only useful for testing pipeline logic,
 #               not for real backtest timestamp accuracy
+
+# --- Alpha Vantage news source switch ---
+# Owner decision 2026-12-15: off. NEWS_SENTIMENT is a Premium endpoint (a live
+# test with a free key was refused), and no Alpha Vantage article was ever
+# scored. Set True only with a paid plan; the key alone no longer enables it.
+# (The manual scripts/seed_historical_data.py builds the source directly and ignores this.)
+ALPHA_VANTAGE_ENABLED = False

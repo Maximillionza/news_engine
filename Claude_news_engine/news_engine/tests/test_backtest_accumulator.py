@@ -98,7 +98,7 @@ def test_interval_final_within_1h_or_grace():
 
 
 def test_interval_budget_fallback_applies_to_hourly_and_day_of_event_only():
-    print("=== accumulator interval: budget fallback (3h) kicks in once the rolling check count hits the threshold ===")
+    print("=== accumulator interval: budget fallback (1h) kicks in once the rolling check count hits the threshold ===")
     now = dt.datetime(2026, 8, 10, 12, 0, tzinfo=UTC_TZ)
     over_budget = accumulator.DAILY_CHECK_BUDGET_THRESHOLD
 
@@ -1448,11 +1448,11 @@ def _event_at(event_time, title="Non-Farm Employment Change", actual=None):
 
 
 def test_interval_budget_fallback_wakes_at_the_final_window_not_after_the_release():
-    print("=== accumulator interval: at 10:36 UTC, budget exhausted, a 13:30 UTC release wakes the loop at 12:30, not 13:36 ===")
-    now = dt.datetime(2026, 11, 6, 10, 36, tzinfo=UTC_TZ)
+    print("=== accumulator interval: at 11:45 UTC, budget exhausted, a 13:30 UTC release wakes the loop at 12:30, not 12:45 ===")
+    now = dt.datetime(2026, 11, 6, 11, 45, tzinfo=UTC_TZ)
     interval = accumulator.compute_accumulator_interval_seconds([_event_at(NFP_TIME)], now=now, recent_check_count=OVER_BUDGET)
 
-    assert interval == 6840, f"1h54m to the 12:30 window start, got {interval}"
+    assert interval == 45 * 60, f"45m to the 12:30 window start, got {interval}"
     wake = now + dt.timedelta(seconds=interval)
     assert wake == NFP_TIME - dt.timedelta(hours=accumulator.FINAL_WINDOW_HOURS)
     # On waking the final tier takes over, budget or not, so the release is never slept through.
@@ -1464,25 +1464,25 @@ def test_interval_budget_fallback_wakes_at_the_final_window_not_after_the_releas
 
 def test_interval_caps_at_the_earliest_of_several_unresolved_events():
     print("=== accumulator interval: with several events the earliest unresolved final window sets the wake, in any list order ===")
-    now = dt.datetime(2026, 11, 6, 8, 0, tzinfo=UTC_TZ)
+    now = dt.datetime(2026, 11, 6, 8, 50, tzinfo=UTC_TZ)
     events = [
         _event_at(dt.datetime(2026, 11, 6, 15, 0, tzinfo=UTC_TZ), title="ISM Services PMI"),
         _event_at(dt.datetime(2026, 11, 6, 10, 30, tzinfo=UTC_TZ), title="Early Event"),
         _event_at(NFP_TIME),
     ]
     interval = accumulator.compute_accumulator_interval_seconds(events, now=now, recent_check_count=OVER_BUDGET)
-    assert interval == 90 * 60, f"09:30 is the first window start, got {interval}"
+    assert interval == 40 * 60, f"09:30 is the first window start, got {interval}"
     print("PASS\n")
 
 
 def test_interval_cap_ignores_a_resolved_event():
     print("=== accumulator interval: a resolved event sets no wake time, the next unresolved one does ===")
-    now = dt.datetime(2026, 11, 6, 10, 36, tzinfo=UTC_TZ)
-    resolved_soon = _event_at(dt.datetime(2026, 11, 6, 12, 0, tzinfo=UTC_TZ), title="Resolved Early", actual="1.0%")
+    now = dt.datetime(2026, 11, 6, 11, 45, tzinfo=UTC_TZ)
+    resolved_soon = _event_at(dt.datetime(2026, 11, 6, 13, 10, tzinfo=UTC_TZ), title="Resolved Early", actual="1.0%")
     interval = accumulator.compute_accumulator_interval_seconds(
         [resolved_soon, _event_at(NFP_TIME)], now=now, recent_check_count=OVER_BUDGET,
     )
-    assert interval == 6840, f"the resolved 12:00 event would have forced 24 minutes, got {interval}"
+    assert interval == 45 * 60, f"the resolved 13:10 event would have forced 25 minutes, got {interval}"
 
     # Nothing unresolved at all: no cap, and the far tier stands.
     assert accumulator.compute_accumulator_interval_seconds(
@@ -1493,12 +1493,12 @@ def test_interval_cap_ignores_a_resolved_event():
 
 def test_interval_cap_ignores_an_unresolved_event_already_past_its_grace():
     print("=== accumulator interval: a past event with no actual has no final window ahead, so it cannot pull the wake to the floor ===")
-    now = dt.datetime(2026, 11, 6, 10, 36, tzinfo=UTC_TZ)
+    now = dt.datetime(2026, 11, 6, 11, 45, tzinfo=UTC_TZ)
     past = _event_at(dt.datetime(2026, 11, 5, 13, 30, tzinfo=UTC_TZ), title="Yesterday, Never Filled")
     interval = accumulator.compute_accumulator_interval_seconds(
         [past, _event_at(NFP_TIME)], now=now, recent_check_count=OVER_BUDGET,
     )
-    assert interval == 6840
+    assert interval == 45 * 60
     print("PASS\n")
 
 
@@ -1660,16 +1660,16 @@ def _iteration_with(event, recent_checks):
 
 
 def test_budget_log_prints_for_a_back_off_the_final_window_cap_shortened():
-    print("=== accumulator: a back-off cut below 3 hours by the cap (the 10:36 Friday case) is still logged ===")
+    print("=== accumulator: a back-off cut below 1 hour by the cap is still logged ===")
     now = dt.datetime.now(UTC_TZ)
-    interval, printed = _iteration_with(_fake_event(hours_from_now=2.9, now=now), OVER_BUDGET)
+    interval, printed = _iteration_with(_fake_event(hours_from_now=1.7, now=now), OVER_BUDGET)
     assert accumulator.DAY_OF_EVENT_INTERVAL_SECONDS < interval < accumulator.BUDGET_FALLBACK_INTERVAL_SECONDS
     assert "check budget" in printed
     print("PASS\n")
 
 
-def test_budget_log_prints_for_a_full_three_hour_back_off():
-    print("=== accumulator: an uncut 3-hour back-off is logged ===")
+def test_budget_log_prints_for_a_full_one_hour_back_off():
+    print("=== accumulator: an uncut 1-hour back-off is logged ===")
     now = dt.datetime.now(UTC_TZ)
     interval, printed = _iteration_with(_fake_event(hours_from_now=8, now=now), OVER_BUDGET)
     assert interval == accumulator.BUDGET_FALLBACK_INTERVAL_SECONDS
@@ -1852,7 +1852,7 @@ if __name__ == "__main__":
     test_interval_inside_the_final_window_is_final_even_over_budget()
     test_interval_cap_also_shortens_the_normal_tiers()
     test_budget_log_prints_for_a_back_off_the_final_window_cap_shortened()
-    test_budget_log_prints_for_a_full_three_hour_back_off()
+    test_budget_log_prints_for_a_full_one_hour_back_off()
     test_budget_log_stays_quiet_on_the_12_hour_far_tier()
     test_budget_log_stays_quiet_under_budget()
     test_budget_log_stays_quiet_when_the_cap_alone_sets_the_sleep()
@@ -2050,6 +2050,49 @@ def test_final_hour_gets_a_run_every_5_minutes_despite_the_cooldown():
                 interval = accumulator.compute_accumulator_interval_seconds(events, now=when, recent_check_count=OVER_BUDGET)
                 assert interval == accumulator.FINAL_INTERVAL_SECONDS
         assert _check_rows(db_path, release) == 12
+    print("PASS\n")
+
+
+def _simulate_loop(event, start, end):
+    """
+    The accumulator loop on a simulated clock: real cycles writing the real check_log, each sleep taken from the
+    real rolling-24h count. Returns the wake times in [start, end].
+    """
+    wakes = []
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        with contextlib.ExitStack() as stack:
+            for cm in _patched_cycle_env(tmp, lambda *a, **k: [event]):
+                stack.enter_context(cm)
+            now = start
+            while now <= end:
+                wakes.append(now)
+                events = accumulator.run_accumulator_cycle(["XAUUSD"], db_path=db_path, now=now)
+                conn = store.get_connection(db_path)
+                count = store.count_recent_checks(conn, since=now - dt.timedelta(hours=24))
+                conn.close()
+                now += dt.timedelta(seconds=accumulator.compute_accumulator_interval_seconds(
+                    events, now=now, recent_check_count=count))
+    return wakes
+
+
+def test_release_day_backs_off_to_hourly_runs_and_keeps_the_final_hour_at_5_minutes():
+    print("=== accumulator: a simulated release day: 20 runs, then hourly, then every 5 minutes from T-60 ===")
+    release = dt.datetime(2026, 12, 15, 13, 30, tzinfo=UTC_TZ)
+    window_start = release - dt.timedelta(hours=accumulator.FINAL_WINDOW_HOURS)
+    wakes = _simulate_loop(_event_at(release, title="Release Day"), release - dt.timedelta(hours=24), release)
+
+    before = [w for w in wakes if w < window_start]
+    gaps = [(b - a).total_seconds() for a, b in zip(wakes, wakes[1:])]
+    # The first 20 runs are 15 minutes apart; the 20th uses up the budget.
+    assert gaps[:19] == [accumulator.DAY_OF_EVENT_INTERVAL_SECONDS] * 19
+    # From there to the final window every gap is one hour; only the last may be cut short to wake at T-60.
+    backed_off = gaps[19:len(before)]
+    assert len(before) > accumulator.DAILY_CHECK_BUDGET_THRESHOLD and len(backed_off) >= 15
+    assert backed_off[:-1] == [60 * 60] * (len(backed_off) - 1) and 0 < backed_off[-1] <= 60 * 60
+    # The final hour is exempt: it opens on time and runs every 5 minutes up to the release, budget or not.
+    final = [w for w in wakes if w >= window_start]
+    assert final == [window_start + dt.timedelta(minutes=5 * i) for i in range(13)]
     print("PASS\n")
 
 

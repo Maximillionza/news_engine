@@ -2,7 +2,7 @@
 //
 // Pure string builders for the Stats tab: table rows, chips, the next-release brief card, the
 // scoreboard and the disclaimers. No DOM access, so every function is unit-testable under plain Node.
-import { escapeHtml } from "../format.js";
+import { escapeHtml, directionNoteHtml } from "../format.js";
 
 const LEAN = { buy: "🟢 potential BUY", sell: "🔴 potential SELL-OFF", mixed: "⚪ no clear lean" };
 const CPI_FAMILY = new Set(["CPI m/m", "Core CPI m/m"]);
@@ -78,8 +78,10 @@ export function verdictChip(verdict) {
 // One lean word ("🟢 potential BUY"); anything unknown reads as no clear lean.
 export function leanLabel(lean) { return LEAN[lean] || LEAN.mixed; }
 
-export function leanText(leans) {
-  return Object.entries(leans || {}).map(([sym, l]) => `${escapeHtml(sym)} ${leanLabel(l)}`).join(" · ");
+// `notes`: the server's {symbol: label} for leans whose direction is unproven (row.direction_notes).
+export function leanText(leans, notes = {}) {
+  return Object.entries(leans || {})
+    .map(([sym, l]) => `${escapeHtml(sym)} ${leanLabel(l)}${directionNoteHtml((notes || {})[sym])}`).join(" · ");
 }
 
 // UTC ISO time -> SAST date and time. South Africa is a fixed UTC+2 (no DST), so a plain +2h is exact
@@ -172,7 +174,7 @@ export function tier1RowHtml(row) {
   const criteria = escapeHtml(tier1Criteria(row));
   const icon = ` <span class="info-btn row-info" role="img" title="${criteria}" aria-label="${criteria}">&#9432;</span>`;
   return `<tr${clickAttrs(row, "tier1", componentFor(row))}><td>${title}${icon}${tag}${asOf}</td>`
-    + `<td>${dateCell(row)}</td><td>${escapeHtml(predicted)}${tierTag(row)} <div class="meta-text-sm">${leanText(call.leans)}</div></td>`
+    + `<td>${dateCell(row)}</td><td>${escapeHtml(predicted)}${tierTag(row)} <div class="meta-text-sm">${leanText(call.leans, row.direction_notes)}</div></td>`
     + `<td>${actual}</td><td>${result}</td></tr>`;
 }
 
@@ -220,7 +222,7 @@ export function sentimentRowHtml(row) {
   }
   const word = newsWordWithCount(row);
   return `<tr><td>${title}</td><td>${dateCell(row)}</td><td>${articlesLeanCell(row)}</td>`
-    + `<td>${num(n.predicted)}${word ? ` · ${escapeHtml(word)}` : ""} <div class="meta-text-sm">${leanText(n.leans)}</div>${lowTrustHtml(row)}</td>`
+    + `<td>${num(n.predicted)}${word ? ` · ${escapeHtml(word)}` : ""} <div class="meta-text-sm">${leanText(n.leans, row.direction_notes)}</div>${lowTrustHtml(row)}</td>`
     + `<td>${row.status === "pending" ? "pending" : escapeHtml(row.actual_text ?? "")}</td><td>${verdictChip(n.verdict)}</td></tr>`;
 }
 
@@ -273,7 +275,7 @@ export function briefCardHtml(row, method, disclaimers, impactFiltered = false) 
   }
   const call = row[method];
   const unit = unitOf(row.forecast_text);
-  const lean = leanText(call.leans);
+  const lean = leanText(call.leans, row.direction_notes);
   const newsTail = method === "news" ? ` · ${escapeHtml(newsCountText(row) || "")}` : "";
   const newsNote = method === "news" ? lowTrustHtml(row) : "";
   return `<div class="brief-card"><b>Next release: ${escapeHtml(row.event_title)}</b>`
@@ -303,6 +305,26 @@ function rateText(r) {
   return `${Number(x.right || 0)} of ${Number(x.scored || 0)}${pct}`;
 }
 
+// Display-only market odds (2026-12-15): a Brier score beside the base rate's, apart from the methods above it.
+// The server decides when there are enough prints (`shown`).
+function oddsScoreText(o) {
+  const score = o.shown
+    ? `Brier ${Number(o.brier).toFixed(2)} vs ${Number(o.base_brier).toFixed(2)} for the base rate on ${Number(o.prints)} prints`
+    : `too few prints (${Number(o.prints)} of ${Number(o.min_prints)})`;
+  const skipped = [o.one_sided ? `${Number(o.one_sided)} one-sided` : "",
+    o.forecast_changed ? `${Number(o.forecast_changed)} with a later forecast` : ""].filter(Boolean);
+  return skipped.length ? `${score}; ${skipped.join(", ")}, not graded` : score;
+}
+
+function oddsScoreHtml(sb) {
+  if (!sb.odds) return "";
+  const all = sb.odds_all ? `<div>All events: ${oddsScoreText(sb.odds_all)}</div>` : "";
+  return '<div class="stats-odds meta-text-sm"><strong>Kalshi odds (display only, not part of any call)</strong>'
+    + `<div>This event: ${oddsScoreText(sb.odds)}</div>${all}`
+    + "<div>Brier score: how far the odds were from what happened, lower is better. Base rate: how often the event "
+    + "came in higher, in line or lower before.</div></div>";
+}
+
 export function scoreboardHtml(sb, unit) {
   const u = escapeHtml(unit || "");
   const rows = ["tier1", "news", "combined"].map((key) => {
@@ -320,6 +342,7 @@ export function scoreboardHtml(sb, unit) {
   return `<table class="stats-table"><tr><th>Method</th><th>Right calls</th><th>Directional only</th></tr>${rows}${baseline}</table>`
     + '<div class="meta-text-sm">Directional only: releases that came in higher or lower than forecast. '
     + 'Baseline: what always answering "in line" would score on the same releases.</div>'
+    + oddsScoreHtml(sb)
     + `<div class="meta-text-sm">${escapeHtml(sb.footnote || "")}</div>`;
 }
 

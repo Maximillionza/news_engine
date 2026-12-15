@@ -16,8 +16,8 @@ from typing import Callable, Optional
 
 from config.settings import EVENT_SURPRISE_DIRECTION
 from data_layer.calendar_feed import (
-    MIN_FETCH_INTERVAL_SECONDS, EconomicEvent, FetchCooldownError, classify_surprise, fetch_calendar,
-    filter_relevant_events, get_last_successful_fetch_age_seconds,
+    CALENDAR_CACHE_MAX_AGE_SECONDS, EconomicEvent, FetchCooldownError, classify_surprise, fetch_calendar,
+    filter_relevant_events, get_last_successful_fetch_age_seconds, load_shared_calendar, seconds_until_cooldown_retry,
 )
 from data_layer.fred_actuals import get_actual_from_fred
 from ops.state import touch_heartbeat
@@ -26,7 +26,7 @@ from webapp.actuals_backfill import BACKFILL_BUDGET_SECONDS, start_backfill_thre
 from webapp.scoring_service import score_event_for_symbol
 from webapp.store import (
     get_connection, record_run, get_latest_two, save_calendar_snapshot_if_changed, upsert_event_history,
-    confirm_macro_calendar_event,
+    confirm_macro_calendar_event, get_calendar_snapshot,
 )
 from webapp.symbols import classify_symbol, UnrecognizedSymbolError
 
@@ -35,11 +35,11 @@ from webapp.symbols import classify_symbol, UnrecognizedSymbolError
 # a release is delayed). Polling flat-interval all week wastes cycles
 # for no benefit — and Forex Factory's free feed has a real rate limit
 # (observed live: repeated 429s from polling too often) — so the interval
-# tightens only as a relevant event actually approaches. This loop is the
-# ONLY thing that ever calls fetch_calendar() live — webapp/app.py's API
-# routes just read whatever's persisted (see save_calendar_snapshot_if_changed
-# below), so a live feed outage never blocks a request, and there's only
-# ever one thing polling Forex Factory, not one per API route.
+# tightens only as a relevant event actually approaches. Two loops poll FF,
+# this one and scoring/backtest_accumulator.py, under one shared cooldown and
+# with one shared copy of the last download. webapp/app.py's API routes just
+# read whatever's persisted (see save_calendar_snapshot_if_changed below), so
+# a live feed outage never blocks a request.
 FAR_INTERVAL_SECONDS = 12 * 60 * 60     # baseline: event isn't "today" yet (or no events at all)
 RAMP_INTERVAL_SECONDS = 60 * 60         # event IS today, but still more than 1h out
 FINAL_INTERVAL_SECONDS = 5 * 60         # final hour before the event, through the post-release grace window
@@ -52,20 +52,19 @@ POST_RELEASE_GRACE_MINUTES = 30     # keep polling tightly briefly after the sch
 
 SCHEDULER_INTERVAL_SECONDS = RAMP_INTERVAL_SECONDS  # fallback used when a cycle's fetch fails and there's no fresh event list to reason from
 
-# 2026-12-15 (PPI day): a fetch refused by the shared FF cooldown (another
-# process, usually the article accumulator, fetched within the last 600 s) is
-# not an outage. It retries once the cooldown ends, plus this pad, instead of
-# sleeping SCHEDULER_INTERVAL_SECONDS (1 h) across a release. Set by
-# run_scoring_cycle(), consumed by run_scheduler_iteration().
-# The pad must outlast the accumulator's 5-minute final tier plus its run time
-# (review 2026-12-15): with a 5 s pad the webapp took nearly every fetch slot
-# the moment the cooldown ended, the accumulator's 30-minute calendar cache
-# expired and it scored nothing in the last 30 minutes before a print. With
-# 7 minutes the accumulator always gets the first slot after a cooldown, and
-# the webapp takes one only when the accumulator is not polling tightly.
+# 2026-12-15 (PPI day): a fetch refused by the shared FF cooldown (the article
+# accumulator fetched within the last 600 s) runs on the shared copy of that
+# download, at the normal interval. Only with no usable copy does it retry once
+# the cooldown ends, plus this pad, not after SCHEDULER_INTERVAL_SECONDS (1 h).
+# Set by run_scoring_cycle(), consumed by run_scheduler_iteration().
+# The pad outlasts the accumulator's 5-minute final tier plus its run time, so
+# the accumulator gets the first slot: it matters when the copy cannot be saved,
+# where a 5 s pad starved it in the last 30 minutes before a print.
 # Guarded by tests/test_ff_cooldown_sharing.py.
 COOLDOWN_RETRY_PAD_SECONDS = 7 * 60
 _cooldown_retry_seconds: Optional[int] = None
+# Download time of the newest calendar processed: an older copy would undo a revised forecast or time.
+_last_processed_at: Optional[dt.datetime] = None
 
 # After a macro-calendar refresh that wrote nothing (or raised), wait this
 # long before trying FRED again - the refresh script itself is self-gated
@@ -123,7 +122,10 @@ def compute_adaptive_interval_seconds(
             continue
 
         if hours_until <= RAMP_WINDOW_HOURS:
-            tightest = min(tightest, RAMP_INTERVAL_SECONDS)
+            # 2026-12-15: never sleep past the start of the final hour. Waking 60 s into it, not on the dot, finds
+            # the download the accumulator makes at that instant instead of racing it for the slot.
+            until_final_window = int((hours_until - FINAL_WINDOW_HOURS) * 3600) + 60
+            tightest = min(tightest, RAMP_INTERVAL_SECONDS, until_final_window)
     return tightest
 
 
@@ -165,28 +167,26 @@ def run_scoring_cycle(tracked_symbols: list[str], db_path: Optional[Path] = None
     Returns the fetched Medium+ impact, USD scoring-relevant events on
     success (the same list this always returned — Low-impact events are
     tracked for context but never drive scoring or the adaptive poll
-    interval), or None if the calendar fetch failed — the caller
-    (start_scheduler's loop) uses this to pick the next adaptive poll
-    interval; a failed fetch means "no fresh info to reason from," not
-    "nothing is urgent."
+    interval), or None if the calendar fetch failed and there is no usable
+    shared copy — the caller (start_scheduler's loop) uses this to pick the
+    next adaptive poll interval; None means "no fresh info to reason from,"
+    not "nothing is urgent."
     """
-    global _cooldown_retry_seconds
+    global _cooldown_retry_seconds, _last_processed_at
     _cooldown_retry_seconds = None
     conn = get_connection(db_path)
+    fetched_at = dt.datetime.now(dt.timezone.utc)  # before the download, so never later than its shared copy's stamp
     try:
         all_events = fetch_calendar("thisweek")
-    except FetchCooldownError:
-        age = get_last_successful_fetch_age_seconds() or 0.0
-        remaining = max(0, int(MIN_FETCH_INTERVAL_SECONDS - age))
-        _cooldown_retry_seconds = min(SCHEDULER_INTERVAL_SECONDS, remaining + COOLDOWN_RETRY_PAD_SECONDS)
-        print(f"[scheduler] calendar fetch refused by the FF cooldown, keeping existing data; "
-              f"retrying in {_cooldown_retry_seconds}s")
-        conn.close()
-        return None
     except Exception as exc:  # noqa: BLE001 — a failed fetch must not crash the loop or wipe existing data
-        print(f"[scheduler] WARNING: calendar fetch failed, keeping existing data: {exc}")
-        conn.close()
-        return None
+        shared = _usable_shared_calendar(conn)
+        if shared is None:
+            _cooldown_retry_seconds = _note_skipped_cycle(exc)
+            conn.close()
+            return None
+        fetched_at, all_events = shared
+        print(f"[scheduler] calendar not downloaded ({type(exc).__name__}); using the shared copy from {fetched_at:%H:%M:%S} UTC")
+    _last_processed_at = fetched_at
 
     # Two distinct thresholds, deliberately not one list (design doc:
     # docs/superpowers/specs/2026-08-31-low-impact-context-tracking-design.md):
@@ -204,13 +204,13 @@ def run_scoring_cycle(tracked_symbols: list[str], db_path: Optional[Path] = None
     calendar_events = filter_relevant_events(all_events, min_impact="Low")
     scoring_events = filter_relevant_events(all_events, min_impact="Medium")
 
-    # This loop is the SOLE calendar fetcher for the whole dashboard — see
-    # module docstring. Persist immediately so /api/calendar and
+    # This loop is the SOLE writer of the dashboard's calendar snapshot,
+    # stamped with the download time. Persist at once so /api/calendar and
     # /api/predictions (webapp/app.py) can answer instantly from storage,
     # never blocking a request on a live fetch or a live feed's rate limit.
     # No-ops (returns False) if this fetch matches what's already stored —
     # "store and use as current until new information supersedes this."
-    save_calendar_snapshot_if_changed(conn, calendar_events, dt.datetime.now(dt.timezone.utc))
+    save_calendar_snapshot_if_changed(conn, calendar_events, fetched_at)
 
     now_for_history = dt.datetime.now(dt.timezone.utc)
     # USD-only (any impact tier) — NOT all_events. all_events is the full,
@@ -317,6 +317,34 @@ def run_scoring_cycle(tracked_symbols: list[str], db_path: Optional[Path] = None
     return scoring_events
 
 
+def _usable_shared_calendar(conn) -> Optional[tuple[dt.datetime, list[EconomicEvent]]]:
+    """
+    (fetched at, all events) of the shared copy of the last FF download, or None
+    if it is missing, over 30 minutes old, or older than a calendar the dashboard
+    already has. The stored snapshot's stamp covers a restart; the same download
+    again is fine.
+    """
+    shared = load_shared_calendar(CALENDAR_CACHE_MAX_AGE_SECONDS)
+    if shared is None or (_last_processed_at is not None and shared[0] < _last_processed_at):
+        return None
+    snapshot = get_calendar_snapshot(conn)
+    if snapshot is not None and shared[0] < dt.datetime.fromisoformat(snapshot.fetched_at_utc):
+        return None
+    return shared
+
+
+def _note_skipped_cycle(exc: Exception) -> Optional[int]:
+    """Logs a cycle with no calendar at all; the seconds to wait after a cooldown refusal, None after a real failure."""
+    if not isinstance(exc, FetchCooldownError):
+        print(f"[scheduler] WARNING: calendar fetch failed, keeping existing data: {exc}")
+        return None
+    retry = min(SCHEDULER_INTERVAL_SECONDS, seconds_until_cooldown_retry(
+        get_last_successful_fetch_age_seconds(), COOLDOWN_RETRY_PAD_SECONDS))
+    print(f"[scheduler] calendar fetch refused by the FF cooldown and no usable shared copy, keeping existing data; "
+          f"retrying in {retry}s")
+    return retry
+
+
 def maybe_refresh_macro_calendar(now: Optional[dt.datetime] = None) -> Optional[int]:
     """
     Calls scripts/refresh_macro_calendar.run() (self-gated: only does real
@@ -359,13 +387,16 @@ def run_scheduler_iteration(
             # either. previous_events is deliberately left as-is (not
             # cleared) so a reschedule detected before this failure
             # is still comparable against once a fetch succeeds again.
-            # A cooldown refusal retries when the cooldown ends (2026-12-15).
+            # A cooldown refusal with no usable shared copy retries when
+            # the cooldown ends (2026-12-15).
             interval = _cooldown_retry_seconds or SCHEDULER_INTERVAL_SECONDS
             _cooldown_retry_seconds = None
         else:
             interval = compute_adaptive_interval_seconds(events, previous_events=previous_events)
             previous_events = events
-            touch_heartbeat("calendar_refresh")  # ops health: a completed cycle, even if nothing changed
+            # ops health: a completed cycle, even if nothing changed. A shared copy is at most 30 minutes old,
+            # so with nobody downloading this stops within 30 minutes (the health line warns at 13 h).
+            touch_heartbeat("calendar_refresh")
     except Exception as exc:  # noqa: BLE001 — the loop must survive any unhandled error
         print(f"[scheduler] ERROR: scoring cycle failed, will retry next interval: {exc}")
         interval = SCHEDULER_INTERVAL_SECONDS

@@ -43,6 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config.settings import INSTRUMENTS
 from data_layer.calendar_feed import EconomicEvent, fetch_calendar
+from data_layer.direction_evidence import direction_note_suffix
 from data_layer.rss_sources import build_all_preview_sources
 from scoring.backtest_accumulator import score_and_record_event
 from scoring.backtest_store import get_connection
@@ -111,7 +112,8 @@ def run(title: str, now: dt.datetime | None = None) -> dict:
         conn.close()
 
     for instrument, result in results.items():
-        print(f"[run_manual_sentiment_check] {instrument}: {result.summary()}")
+        print(f"[run_manual_sentiment_check] {instrument}: {result.summary()}"
+              f"{direction_note_suffix(event.title, instrument)}")
     if not results:
         print("[run_manual_sentiment_check] No instrument produced a result — see warnings above.")
     return results

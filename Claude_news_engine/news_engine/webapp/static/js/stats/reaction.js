@@ -3,7 +3,7 @@
 // Pure string builders for the Market reaction sub-tab (market-reaction spec sections 4.2 and 7): the event
 // leaderboard and the per-event drill-down. No DOM access, so every function runs under plain Node.
 // All dynamic text goes through escapeHtml.
-import { escapeHtml } from "../format.js";
+import { escapeHtml, directionNoteHtml } from "../format.js";
 import { toSast, leanLabel, leanText, verdictChip, emptyRowHtml } from "./rows.js";
 
 // How each cluster credit is worded. A cluster never gives exclusive credit, so shared/matched are labelled as such.
@@ -129,7 +129,7 @@ export function clusterNoteHtml(release, ownTitle) {
   const parts = [];
   if (members.length) {
     parts.push('<ul class="cluster-list">' + members.map((m) =>
-      `<li>${escapeHtml(m.event_title)} (${escapeHtml(m.impact_effective)}): ${escapeHtml(leanLabel(m.lean))} - ${escapeHtml(creditLabel(m.credit))}</li>`).join("") + "</ul>");
+      `<li>${escapeHtml(m.event_title)} (${escapeHtml(m.impact_effective)}): ${escapeHtml(leanLabel(m.lean))}${directionNoteHtml(m.direction_note)} - ${escapeHtml(creditLabel(m.credit))}</li>`).join("") + "</ul>");
   }
   const hidden = Number(release.hidden_in_cluster) || 0;
   if (hidden > 0) parts.push(`<div class="meta-text-sm">+${hidden} lower-impact ${hidden === 1 ? "event" : "events"} at the same time</div>`);
@@ -151,7 +151,7 @@ function engineCell(call) {
 
 function releaseRowHtml(release, data) {
   const sast = toSast(release.event_time_utc);
-  const lean = leanText({ [data.instrument]: release.lean });
+  const lean = leanText({ [data.instrument]: release.lean }, { [data.instrument]: data.direction_note });
   const reaction = REACTION_LABELS[release.reaction] || "No data";
   return `<tr><td>${escapeHtml(sast.date)} ${escapeHtml(sast.time)}</td><td>${moveCell(release)}</td>`
     + `<td>${escapeHtml(reaction)}</td><td>${lean}</td><td>${escapeHtml(creditLabel(release.credit))}</td>`

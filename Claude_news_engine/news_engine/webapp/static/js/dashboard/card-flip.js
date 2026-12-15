@@ -37,6 +37,7 @@ export function createCardFlipHandlers(cardState, { onRender, onSymbolRemoved })
     const data = await fetchArticleHistory(symbol, state.currentEventTitle);
     state.articleHistoryLoaded = true;
     state.articleHistory = data.progression || [];
+    state.articleHistoryNote = data.direction_note ?? null;
     onRender();
   }
 
@@ -88,7 +89,7 @@ export function createCardFlipHandlers(cardState, { onRender, onSymbolRemoved })
     if (!uiState.flipped) return "";
     if (!uiState.articleHistoryLoaded) return "Loading…";
     if (uiState.articleHistory.length === 0) return `<div class="meta-text">No article-based read recorded for this event yet.</div>`;
-    return uiState.articleHistory.map((entry, i) => articleProgressionEntryHtml(entry, i === 0)).join("");
+    return uiState.articleHistory.map((entry, i) => articleProgressionEntryHtml(entry, i === 0, uiState.articleHistoryNote)).join("");
   }
 
   return { onFlipClick, onRemoveClick, onHistoryToggle, onBreakdownToggle, historyPanelContent, articleProgressionContent };

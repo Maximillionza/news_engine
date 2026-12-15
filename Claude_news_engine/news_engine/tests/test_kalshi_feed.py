@@ -471,6 +471,21 @@ def test_get_ladder_raises_on_http_error():
         kalshi_feed.get_ladder("KXPAYROLLS", "weekly", release)
 
 
+def test_get_ladder_carries_the_strike_wording_and_refuses_an_unknown_one():
+    release = dt.datetime(2026, 12, 1, 15, 0, tzinfo=dt.timezone.utc)
+    markets = _ladder_markets([(55.0, 0.5, 0.6, 100.0)])
+    markets[0]["strike_type"] = "greater_or_equal"
+    router = _Router(["KXISMPMI-26NOV"], {"KXISMPMI-26NOV": markets})
+    with patch.object(kalshi_feed.requests, "get", side_effect=router):
+        assert kalshi_feed.get_ladder("KXISMPMI", "reference_month", release).strikes[0].strike_type == "greater_or_equal"
+    # Which side of the strike the price covers is then unknown: refuse the ladder, never guess.
+    for kind in ("between", None):
+        markets[0]["strike_type"] = kind
+        with patch.object(kalshi_feed.requests, "get", side_effect=router):
+            with pytest.raises(kalshi_feed.KalshiFetchError):
+                kalshi_feed.get_ladder("KXISMPMI", "reference_month", release)
+
+
 def test_get_ladder_only_reads_events_and_markets():
     cases = [
         ("KXPAYROLLS", "reference_month", dt.datetime(2026, 11, 6, 13, 30, tzinfo=dt.timezone.utc),

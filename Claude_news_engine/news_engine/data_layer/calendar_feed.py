@@ -24,16 +24,20 @@ per 5 minutes across ALL formats (json/xml/ics/csv) combined, and their
 explicit recommendation is to fetch once a week and cache it, not poll on
 an interval. This project got rate-limited (429) twice in the same
 session before this was known — see webapp/scheduler.py's adaptive poll
-interval and webapp/app.py's shared cache, both added specifically to
-respect this.
+interval and the cooldown below, both added specifically to respect this.
+Every good download is also saved to one file, so the process the cooldown
+refuses can work from the other one's download (load_shared_calendar()).
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
+import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import requests
 
@@ -52,9 +56,8 @@ FF_BASE_URL = "https://nfs.faireconomy.media/ff_calendar_{period}.json"
 
 # Real, self-enforced cooldown between live fetch_calendar() calls, shared
 # across EVERY caller and EVERY process (webapp/scheduler.py AND
-# scoring/backtest_accumulator.py both call this function independently —
-# scheduler.py's own comment claiming to be the "ONLY" live caller is
-# stale). Backed by a file, not an in-memory timestamp, specifically
+# scoring/backtest_accumulator.py both call this function independently).
+# Backed by a file, not an in-memory timestamp, specifically
 # because a process restart (which happens routinely during development)
 # would otherwise reset an in-memory guard to zero and defeat the whole
 # point — this project has been rate-limited (429) three separate times
@@ -67,15 +70,26 @@ FF_BASE_URL = "https://nfs.faireconomy.media/ff_calendar_{period}.json"
 MIN_FETCH_INTERVAL_SECONDS = 600
 _LAST_FETCH_TIMESTAMP_FILE = Path(__file__).parent / ".last_ff_fetch_at"
 
+# 2026-12-15: the last good download (raw payload + fetch time), shared by every
+# process. The cooldown alone left a refused process with nothing to work with:
+# after a restart on a release day it could stay blind until after the release.
+_SHARED_CALENDAR_FILE = Path(__file__).parent / ".last_ff_calendar.json"
+# The oldest calendar any process may work from when it cannot download one. A
+# last-minute FF reschedule can be missed for that long at worst.
+CALENDAR_CACHE_MAX_AGE_SECONDS = 30 * 60
+# A refusal this soon after the other process's attempt may simply be ahead of
+# its download (both processes start together at logon; the request timeout is 15 s).
+DOWNLOAD_IN_FLIGHT_SECONDS = 30
+
 
 class FetchCooldownError(Exception):
     """
     Raised instead of making a live request when the last fetch (from ANY
-    caller/process) was too recent. Callers that already wrap fetch_calendar()
-    in a broad `except Exception` (webapp/scheduler.py, scoring/backtest_accumulator.py)
-    catch this the same way they catch a real network failure — fail open,
-    keep existing data — but the log message here says WHY, distinguishing
-    a self-imposed cooldown from an actual outage.
+    caller/process) was too recent. Both loops (webapp/scheduler.py,
+    scoring/backtest_accumulator.py) then work from load_shared_calendar(),
+    the other process's download, and only skip a cycle when that is missing
+    or too old. The log message here says WHY, distinguishing a self-imposed
+    cooldown from an actual outage.
     """
 
 
@@ -118,6 +132,65 @@ def get_last_successful_fetch_age_seconds() -> Optional[float]:
     returned fresh data.
     """
     return _seconds_since_last_fetch()
+
+
+def seconds_until_cooldown_retry(attempt_age_seconds: Optional[float], pad_seconds: int) -> int:
+    """
+    Sleep after a cooldown refusal with no usable calendar copy: `pad_seconds`
+    past the end of the cooldown, or a short wait while the attempt that refused
+    us may still be downloading (the next look then finds its copy). The short
+    wait never leads to an extra download: the cooldown still refuses it.
+    """
+    age = attempt_age_seconds or 0.0
+    if 0 <= age < DOWNLOAD_IN_FLIGHT_SECONDS:
+        return DOWNLOAD_IN_FLIGHT_SECONDS
+    return max(0, int(MIN_FETCH_INTERVAL_SECONDS - age)) + pad_seconds
+
+
+def _retry_sharing_errors(action: Callable[[], object], attempts: int = 10) -> object:
+    """Windows refuses a file another process has open at that instant; try for about half a second."""
+    for _ in range(attempts - 1):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.05)
+    return action()
+
+
+def _save_shared_calendar(fetched_at: dt.datetime, raw_events: list[dict]) -> None:
+    """Replaces the shared copy atomically. Fails open: one warning, the fetch itself has succeeded."""
+    tmp = _SHARED_CALENDAR_FILE.with_name(f"{_SHARED_CALENDAR_FILE.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps({"fetched_at": fetched_at.isoformat(), "events": raw_events}), encoding="utf-8")
+        _retry_sharing_errors(lambda: os.replace(tmp, _SHARED_CALENDAR_FILE))
+    except Exception as exc:  # noqa: BLE001 — never lose a good download over its copy
+        print(f"[calendar_feed] WARNING: could not save the shared calendar copy: {exc}")
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def load_shared_calendar(
+    max_age_seconds: float, now: Optional[dt.datetime] = None,
+) -> Optional[tuple[dt.datetime, list[EconomicEvent]]]:
+    """
+    (fetched at UTC, all events) of the last good download by ANY process, parsed
+    exactly like a live one. None when the copy is missing, corrupt, dated in the
+    future or older than `max_age_seconds`. Never touches the network.
+    """
+    try:
+        payload = json.loads(_retry_sharing_errors(lambda: _SHARED_CALENDAR_FILE.read_text(encoding="utf-8")))
+        fetched_at = dt.datetime.fromisoformat(payload["fetched_at"])
+        # The clock is read after the file, so a copy saved a moment ago is never "in the future".
+        age_seconds = ((now or dt.datetime.now(dt.timezone.utc)) - fetched_at).total_seconds()
+        if not 0 <= age_seconds <= max_age_seconds:
+            return None
+        events = _parse_raw_events(payload["events"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return (fetched_at, events) if events else None
+
 
 # Impact levels FF uses in the feed
 IMPACT_LEVELS = {"Low", "Medium", "High", "Holiday"}
@@ -364,11 +437,18 @@ def fetch_calendar(period: str = "thisweek", timeout: int = 15) -> list[Economic
     now = dt.datetime.now(dt.timezone.utc)
     _record_fetch_attempt(now)  # before the network call — a failed request still counts against FF's limit
 
-    url = FF_BASE_URL.format(period=period)
-    resp = requests.get(url, timeout=timeout, headers={"User-Agent": "news-fundamental-engine/0.1"})
+    resp = requests.get(FF_BASE_URL.format(period=period), timeout=timeout, headers={"User-Agent": "news-fundamental-engine/0.1"})
     resp.raise_for_status()
     raw_events = resp.json()
+    events = _parse_raw_events(raw_events)
+    if not isinstance(raw_events, list) or not events:  # a 200 with no calendar is a failed download, not a quiet week
+        raise ValueError("calendar feed answered with no readable events")
+    _save_shared_calendar(now, raw_events)
+    return events
 
+
+def _parse_raw_events(raw_events: list[dict]) -> list[EconomicEvent]:
+    """The feed's raw rows as events; the one parser for a live download and for the shared copy."""
     events: list[EconomicEvent] = []
     for item in raw_events:
         try:

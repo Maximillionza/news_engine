@@ -86,14 +86,15 @@ def test_survival_points_drop_illiquid_strikes_and_force_monotone():
 def test_market_call_divides_payroll_strikes_to_thousands():
     call, reason = tm.market_call("Non-Farm Employment Change", PAYROLLS, "50K")
     assert reason is None
-    assert call == tm.MarketCall("KXPAYROLLS-26OCT", pytest.approx(70.0), 1, 13)
+    # P(above 70,000) = 50%, and the next published figure is 71K, so the unrounded median is 70.5K.
+    assert call == tm.MarketCall("KXPAYROLLS-26OCT", pytest.approx(70.5), 1, 13, half_step=True)
     text = tm.market_value_text(call, "50K", NOW)
-    assert "implied median 70.0000 vs forecast 50K: hotter than forecast" in text
+    assert "implied median 70.5000 vs forecast 50K: hotter than forecast" in text
     assert text.startswith("Kalshi KXPAYROLLS-26OCT implied median ")
-    assert "(13 liquid strikes, read 2026-10-28 07:00 SAST)" in text
-    assert tm.implied_in_value_text(text) == 70.0
+    assert "(13 liquid strikes, half-step corrected, read 2026-10-28 07:00 SAST)" in text
+    assert tm.implied_in_value_text(text) == 70.5
     assert tm.implied_in_value_text("CME FedWatch (via FXStreet): 91% hold") is None
-    assert tm.implied_key_in_value_text(text) == (70.0, "50K")
+    assert tm.implied_key_in_value_text(text) == (70.5, "50K")
     assert tm.implied_key_in_value_text("CME FedWatch (via FXStreet): 91% hold") is None
     assert tm.implied_side_in_value_text(text) == 1
     assert tm.implied_side_in_value_text("CME FedWatch (via FXStreet): 91% hold") is None
@@ -104,8 +105,8 @@ def test_market_call_divides_payroll_strikes_to_thousands():
 
 
 def test_market_call_continuous_gdp_and_discrete_fed():
-    call, reason = tm.market_call("Advance GDP q/q", GDP, "3.2%")
-    assert reason is None and call.implied_value == pytest.approx(3.0735, abs=1e-4) and call.side == -1
+    call, reason = tm.market_call("Advance GDP q/q", GDP, "3.4%")
+    assert reason is None and call.implied_value == pytest.approx(3.1235, abs=1e-4) and call.side == -1
     fed = _mid_ladder("KXFED-26DEC", [(3.75, 0.975), (4.0, 0.81), (4.25, 0.085), (4.5, 0.03)])
     call, reason = tm.market_call("Federal Funds Rate", fed, "4.25%")
     assert reason is None and call.implied_value == 4.25 and call.side == 0
@@ -137,7 +138,7 @@ def test_market_call_one_or_two_liquid_strikes_is_no_crossing_not_units():
         (-0.2, 0.90, 0.99, 0.0), (0.0, 0.80, 0.95, 0.0), (0.2, 0.60, 0.62, 500.0), (0.3, 0.40, 0.42, 500.0),
         (0.6, 0.05, 0.30, 0.0)])
     call, reason = tm.market_call("PPI m/m", narrow, "0.5%")
-    assert reason is None and call.implied_value == pytest.approx(0.255) and call.side == -1
+    assert reason is None and call.implied_value == pytest.approx(0.305) and call.side == -1
     # A one-strike ladder has no span to judge units by: no crossing.
     single = _ladder("KXUSPPI-26NOV13", [(0.2, 0.60, 0.62, 500.0)])
     assert tm.market_call("PPI m/m", single, "0.3%") == (None, tm.NO_CROSSING)
@@ -159,7 +160,7 @@ def test_market_series_signs_match_the_shared_map():
     assert set(tm.MARKET_SERIES) == {"Non-Farm Employment Change", "Retail Sales m/m", "PPI m/m",
                                      "ISM Manufacturing PMI", "Advance GDP q/q", "Federal Funds Rate"}
     assert tm.MARKET_SERIES["Federal Funds Rate"] == tm.MarketSeries("KXFED", "meeting_month", 1.0, True,
-                                                                     "higher_bullish")
+                                                                     "higher_bullish", 0.25)
     assert tm.MARKET_SERIES["Non-Farm Employment Change"].strike_divisor == 1000.0
     assert {s.ticketing for s in tm.MARKET_SERIES.values()} <= {"reference_month", "meeting_month",
                                                                 "release_date"}
@@ -254,3 +255,73 @@ def test_record_market_calls_refuses_after_release():
     dry = tm.record_market_calls(None, "Non-Farm Employment Change", NFP_RELEASE, call, "50K",
                                  ["XAUUSD", "USDJPY"], NOW, dry_run=True)
     assert dry == {"written": [("XAUUSD", "bearish"), ("USDJPY", "bullish")], "unchanged": []}
+
+
+# --- half-step correction (owner approved 2026-12-15) -------------------------------------------------
+
+PPI_RELEASE = dt.datetime(2027, 1, 14, 13, 30, tzinfo=UTC)
+PPI_LADDER = _mid_ladder("KXUSPPI-27JAN14", [(0.2, 0.80), (0.3, 0.60), (0.4, 0.40), (0.5, 0.10)])
+
+
+def _at_least(event_ticker: str, points: list) -> KalshiLadder:
+    return KalshiLadder(event_ticker, tuple(KalshiStrike(s, p, p, 100.0, "greater_or_equal") for s, p in points))
+
+
+def test_above_strike_is_read_half_a_step_up():
+    # "Above 0.3" first pays at a published 0.4, i.e. from an unrounded 0.35; crossing between 0.35 and 0.45.
+    call, _ = tm.market_call("PPI m/m", PPI_LADDER, "0.3%")
+    assert call.implied_value == pytest.approx(0.40) and call.half_step and call.side == 1
+    old, _ = tm.market_call("PPI m/m", PPI_LADDER, "0.3%", legacy_strikes=True)
+    assert old.implied_value == pytest.approx(0.35) and not old.half_step and old.side == 0
+
+
+def test_at_least_strike_is_read_half_a_step_down():
+    ladder = _at_least("KXISMPMI-27JAN", [(54.0, 0.80), (55.0, 0.60), (56.0, 0.40)])
+    call, _ = tm.market_call("ISM Manufacturing PMI", ladder, "55.4")
+    assert call.implied_value == pytest.approx(55.45) and call.side == 0
+    old, _ = tm.market_call("ISM Manufacturing PMI", ladder, "55.4", legacy_strikes=True)
+    assert old.implied_value == pytest.approx(55.5)
+
+
+def test_both_wordings_of_one_ladder_give_the_same_median():
+    # "Above 0.3" and "at least 0.4" are the same contract on a 0.1 grid, so the median must not depend on wording.
+    above, _ = tm.market_call("PPI m/m", PPI_LADDER, "0.3%")
+    same = _at_least("KXUSPPI-27JAN14", [(0.3, 0.80), (0.4, 0.60), (0.5, 0.40), (0.6, 0.10)])
+    at_least, _ = tm.market_call("PPI m/m", same, "0.3%")
+    assert at_least.implied_value == pytest.approx(above.implied_value)
+
+
+def test_in_line_band_is_centred_on_the_forecast_after_the_shift():
+    # A market symmetric around a 0.4 print must give a median of exactly 0.4, the middle of the in-line band.
+    symmetric = _mid_ladder("KXUSPPI-27JAN14", [(0.2, 0.90), (0.3, 0.70), (0.4, 0.30), (0.5, 0.10)])
+    call, _ = tm.market_call("PPI m/m", symmetric, "0.4%")
+    assert call.implied_value == pytest.approx(0.4) and call.side == 0
+
+
+def test_discrete_fed_ladder_is_not_shifted():
+    fed = _mid_ladder("KXFED-26DEC", [(4.0, 0.81), (4.25, 0.085)])
+    for legacy in (False, True):
+        call, _ = tm.market_call("Federal Funds Rate", fed, "4.25%", legacy_strikes=legacy)
+        assert call.implied_value == 4.25 and not call.half_step
+    assert "half-step" not in tm.market_value_text(call, "4.25%", NOW)
+
+
+def test_a_release_with_an_old_method_row_keeps_the_old_method():
+    bt = bs.get_connection(":memory:")
+    title = "PPI m/m"
+    assert tm.uses_legacy_strikes(bt, title, PPI_RELEASE) is False          # nothing stored: the new method
+    assert tm.uses_legacy_strikes(None, title, PPI_RELEASE) is False        # a dry run has no database to ask
+    old, _ = tm.market_call(title, PPI_LADDER, "0.3%", legacy_strikes=True)
+    tm.record_market_calls(bt, title, PPI_RELEASE, old, "0.3%", ["US30"], NOW)
+    assert tm.uses_legacy_strikes(bt, title, PPI_RELEASE) is True           # per release, whatever the instrument
+    assert tm.uses_legacy_strikes(bt, title, PPI_RELEASE + dt.timedelta(days=28)) is False   # the next release
+    assert tm.uses_legacy_strikes(bt, "Retail Sales m/m", PPI_RELEASE) is False
+
+    bt = bs.get_connection(":memory:")
+    new, _ = tm.market_call(title, PPI_LADDER, "0.3%")
+    tm.record_market_calls(bt, title, PPI_RELEASE, new, "0.3%", ["XAUUSD"], NOW)
+    assert tm.uses_legacy_strikes(bt, title, PPI_RELEASE) is False
+    # A later judgment / FedWatch row says nothing about how the ladder was read.
+    bs.record_tier1_prediction(bt, title, "XAUUSD", PPI_RELEASE, "some research", "Likely", "LLM research", "bullish",
+                               logged_at_utc=NOW)
+    assert tm.uses_legacy_strikes(bt, title, PPI_RELEASE) is False

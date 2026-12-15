@@ -72,6 +72,22 @@ export function tier1PredictionTemplate(vm) {
   </div>`;
 }
 
+// Display only: the market's odds around the forecast, beside the Tier 1 call and never in place of it.
+export function tier1OddsTemplate(vm) {
+  if (!vm) return html``;
+  return html`<div class="tier1-odds">
+    ${vm.noCall ? html`<div>🧮 Tier 1: <b>NO CALL</b></div>` : ""}
+    <div>🎲 ${vm.heading}: <b>${vm.split}</b></div>
+    ${vm.leanLabel ? html`<div>${vm.leanLabel}</div>` : ""}
+    <div class="meta-text-sm">${vm.source}${vm.note ? html`. ${vm.note}` : ""}</div>
+  </div>`;
+}
+
+export function otherEventTier1OddsMarkerTemplate(vm) {
+  if (!vm) return html``;
+  return html`<span class="other-event-tier1-odds">🎲 ${vm.heading}: ${vm.split}</span>`;
+}
+
 export function tier1SentimentConflictTemplate(vm) {
   if (!vm) return html``;
   return html`<div class="tier1-sentiment-conflict">
@@ -91,6 +107,15 @@ export function relevanceMagnitudeNoteTemplate(vm) {
   if (!vm) return html``;
   return html`<div class="relevance-magnitude-note">
     ⚠ ${vm.label}
+  </div>`;
+}
+
+// One label above every direction on the card (essence, article, Tier 1, trend), which all stay as computed.
+export function directionNoteTemplate(symbol, note) {
+  if (!note) return html``;
+  return html`<div class="direction-note">
+    ⚠ ${symbol}: ${note}
+    <div class="meta-text-sm">On past growth releases this symbol did not follow the engine's direction reliably. The calls below are shown as computed.</div>
   </div>`;
 }
 
@@ -140,6 +165,11 @@ export function otherEventRelevanceMagnitudeMarkerTemplate(label) {
   return html`<span class="other-event-relevance-magnitude">⚠ ${label}</span>`;
 }
 
+export function otherEventDirectionNoteMarkerTemplate(note) {
+  if (!note) return html``;
+  return html`<span class="other-event-direction-note">⚠ ${note}</span>`;
+}
+
 export function essenceArticleTemplate(vm) {
   const essenceHtml = vm.essence.pending
     ? html`<span class="other-event-pending">Essence: Pending</span>`
@@ -154,7 +184,9 @@ function otherEventRowTemplate(row) {
   return html`<div class="other-event-row">
     <span class="other-event-title">${row.title}${row.whenLabel ? html` <span class="meta-text-sm">(${formatEventDateTime(row.whenLabel)})</span>` : html``}</span>
     ${essenceArticleTemplate(row.essenceArticle)}
+    ${otherEventDirectionNoteMarkerTemplate(row.directionNote)}
     ${otherEventTier1MarkerTemplate(row.tier1Marker)}
+    ${otherEventTier1OddsMarkerTemplate(row.tier1Odds)}
     ${otherEventTier1ConflictMarkerTemplate(row.hasConflict)}
     ${otherEventTier1DowngradeMarkerTemplate(row.hasDowngrade, row.downgradeDisplayedConfidence)}
     ${otherEventRelevanceMagnitudeMarkerTemplate(row.relevanceMagnitudeNoteLabel)}
@@ -233,8 +265,9 @@ export function cardTemplate(vm, flipHandlers) {
           </div>
           <div class="pending">${vm.pendingHeading}<br>
             <span class="meta-text">${formatEventDateTime(vm.eventTimeUtc)}</span></div>
+          ${directionNoteTemplate(vm.symbol, vm.directionNote)}
           ${articlePredictionTemplate(vm.articlePrediction)}${articlePredictionConflictTemplate(vm.articlePredictionConflict)}
-          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
+          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1OddsTemplate(vm.tier1Odds)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
           ${printPredictionTemplate(vm.printPrediction)}${kalshiReadTemplate(vm.kalshiRead)}${trendSignalTemplate(vm.trendSignal)}
           ${otherEventsTemplate(vm.otherEvents)}${otherTrackedEventsTemplate(vm.otherTrackedEvents)}
         </div>
@@ -256,13 +289,14 @@ export function cardTemplate(vm, flipHandlers) {
           <h3 class="symbol-flip-trigger" data-symbol="${vm.symbol}" title="Click for why this call changed" role="button" tabindex="0" @click=${() => flipHandlers.onFlipClick(vm.symbol, undefined, vm.eventTitle)} @keydown=${(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flipHandlers.onFlipClick(vm.symbol, undefined, vm.eventTitle); } }}>${vm.symbol}</h3>
           <button class="remove-btn" @click=${() => flipHandlers.onRemoveClick(vm.symbol)}>Remove</button>
         </div>
+        ${directionNoteTemplate(vm.symbol, vm.directionNote)}
         ${vm.justReleased ? html`<div class="just-released ${vm.dirClass}">🎯 Just released — ${vm.directionLabel} ${vm.pct}%</div>` : html``}
         ${vm.hasPreviousChange ? unsafeHTML(buildDiffStripHtml(vm.prevDirection, vm.prevProbability, vm.direction, vm.probability)) : html``}
         <div class="gauge-row">${unsafeHTML(gaugeSvg(vm.pct, vm.direction))}
           <div><div class="gauge-label ${vm.dirClass}">Essence: ${vm.directionLabel} ${vm.pct}%</div>
           <div class="meta-text">${vm.eventTitle}</div>
           ${articlePredictionTemplate(vm.articlePrediction)}${articlePredictionConflictTemplate(vm.articlePredictionConflict)}
-          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
+          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1OddsTemplate(vm.tier1Odds)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
           ${printPredictionTemplate(vm.printPrediction)}${kalshiReadTemplate(vm.kalshiRead)}</div></div>
         <div class="bull-bear-scale">${unsafeHTML(bullBearScaleSvg(vm.probability))}</div>
         ${otherEventsTemplate(vm.otherEvents)}${otherTrackedEventsTemplate(vm.otherTrackedEvents)}

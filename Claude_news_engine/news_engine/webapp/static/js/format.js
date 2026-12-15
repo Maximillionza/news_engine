@@ -19,6 +19,12 @@ export function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+// The server's direction label in brackets (" (direction unproven)", data_layer/direction_evidence.py), or "" when it
+// sends none. Escaped, for the string-built screens; the direction beside it is always printed unchanged.
+export function directionNoteHtml(note) {
+  return note ? ` (${escapeHtml(note)})` : "";
+}
+
 // Batch 10 (dashboard-review-2026-09-11.md live UI walkthrough): "1% and
 // 100% render as identical plain text" — no threshold treatment
 // distinguished a genuinely strong call from a noise-level one anywhere in

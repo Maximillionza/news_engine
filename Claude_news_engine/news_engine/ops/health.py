@@ -44,7 +44,7 @@ from data_layer.official_actuals.registry import OFFICIAL_SPECS
 from data_layer.rss_sources import FREE_PREVIEW_FEEDS
 from data_layer.tier1_calendar import unconfirmed_releases
 from data_layer.tier1_events import (
-    TIER1_FORMULA, TIER1_FORMULA_SOURCE, TIER1_JUDGMENT, TIER1_MARKET_IMPLIED_SOURCE, late_check_reason,
+    TIER1_FORMULA, TIER1_FORMULA_SOURCE, TIER1_JUDGMENT, TIER1_MARKET_IMPLIED_SOURCE, TIER1_ODDS_SOURCE, late_check_reason,
     tier1_titles,
 )
 from ops import state as ops_state
@@ -284,9 +284,12 @@ def _has_row(bt: sqlite3.Connection, sql: str, title: str, event_time: str, *, b
     return bt.execute(sql, params + ((event_time,) if before_release else ())).fetchone() is not None
 
 
+# Display-only odds rows are not calls (webapp/tier1_odds.py): a release that has only odds still has no call.
+# The source is a fixed constant of this codebase, so it is safe to place in the SQL text.
+_NOT_ODDS = f"AND source != '{TIER1_ODDS_SOURCE}' "
 # A call/snapshot for this title and release instant, made at or before the release.
 _PRE_RELEASE_CALL_SQL = (
-    "SELECT 1 FROM tier1_predictions WHERE event_title = ? "
+    f"SELECT 1 FROM tier1_predictions WHERE event_title = ? {_NOT_ODDS}"
     "AND abs(julianday(event_time_utc) - julianday(?)) < ? AND julianday(logged_at_utc) <= julianday(?) LIMIT 1"
 )
 _PRE_RELEASE_LIVE_SNAPSHOT_SQL = (
@@ -295,7 +298,7 @@ _PRE_RELEASE_LIVE_SNAPSHOT_SQL = (
 )
 # Any call yet for an upcoming release.
 _ANY_CALL_SQL = (
-    "SELECT 1 FROM tier1_predictions WHERE event_title = ? "
+    f"SELECT 1 FROM tier1_predictions WHERE event_title = ? {_NOT_ODDS}"
     "AND abs(julianday(event_time_utc) - julianday(?)) < ? LIMIT 1"
 )
 # Any live snapshot yet for an upcoming release (2026-12-15: the nowcast_live due check).
@@ -344,13 +347,13 @@ def _late_check_missing(bt: sqlite3.Connection, title: str, release: dt.datetime
     release, so the question stays "was the 24 h check made" after the release as well.
     """
     instruments = [r[0] for r in bt.execute(
-        "SELECT DISTINCT instrument FROM tier1_predictions WHERE event_title = ? "
+        f"SELECT DISTINCT instrument FROM tier1_predictions WHERE event_title = ? {_NOT_ODDS}"
         "AND abs(julianday(event_time_utc) - julianday(?)) < ? AND julianday(logged_at_utc) <= julianday(?)",
         (title, release.isoformat(), _SAME_INSTANT_DAYS, release.isoformat())).fetchall()]
     asof = min(now, release - dt.timedelta(seconds=1))
     for instrument in instruments:
         newest = _newest(
-            bt, "SELECT logged_at_utc FROM tier1_predictions WHERE event_title = ? AND instrument = ? "
+            bt, f"SELECT logged_at_utc FROM tier1_predictions WHERE event_title = ? AND instrument = ? {_NOT_ODDS}"
                 "AND abs(julianday(event_time_utc) - julianday(?)) < ? AND julianday(logged_at_utc) <= julianday(?) "
                 "ORDER BY julianday(logged_at_utc) DESC LIMIT 1",
             (title, instrument, release.isoformat(), _SAME_INSTANT_DAYS, release.isoformat()))
@@ -383,12 +386,12 @@ def _unfinished_research_run(
 
 def _tier1_research_check(now: dt.datetime, conns: dict[str, sqlite3.Connection]) -> HealthItem:
     bt = conns["bt"]
-    # Only the LLM research task's rows: capture-task rows (Cleveland formula, Kalshi market-implied) would make
+    # Only the LLM research task's rows: capture-task rows (Cleveland formula, Kalshi calls and odds) would make
     # this line look alive while the research task is dead (B12).
     stamps = [
-        _newest(bt, "SELECT logged_at_utc FROM tier1_predictions WHERE source NOT IN (?, ?) "
+        _newest(bt, "SELECT logged_at_utc FROM tier1_predictions WHERE source NOT IN (?, ?, ?) "
                     "ORDER BY julianday(logged_at_utc) DESC LIMIT 1",
-                (TIER1_FORMULA_SOURCE, TIER1_MARKET_IMPLIED_SOURCE)),
+                (TIER1_FORMULA_SOURCE, TIER1_MARKET_IMPLIED_SOURCE, TIER1_ODDS_SOURCE)),
         _newest(bt, "SELECT checked_at_utc FROM tier1_late_checks ORDER BY julianday(checked_at_utc) DESC LIMIT 1"),
     ]
     # FIX: `tier1_research.py plan` stamps a heartbeat on every run, so a quiet week (nothing to log) is not a dead task.
