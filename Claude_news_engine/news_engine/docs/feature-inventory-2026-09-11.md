@@ -252,7 +252,7 @@ Rule: a news prediction for an occurrence exists only if it was scored strictly 
 
 ### 2k. Accumulator cadence — final-hour runs and past events (owner approved 2026-12-15, PPI day)
 
-Diagnosis: the final hour before a release got 2-3 runs (12:50, 13:10 UTC), not ~12, because every other 5-minute wake hit FF's shared 600 s fetch cooldown and dropped the run; and every released event of the week (FF never carries an actual) pinned the 15-minute tier until Sunday. The 20-runs/day budget and its 3-hour back-off are unchanged (owner decision; the softer back-off was not built then, see section 2p). Deploy needs an accumulator restart and a webapp restart, outside the 12:30-14:00 UTC release window.
+Diagnosis: the final hour before a release got 2-3 runs (12:50, 13:10 UTC), not ~12, because every other 5-minute wake hit FF's shared 600 s fetch cooldown and dropped the run; and every released event of the week (FF never carries an actual) pinned the 15-minute tier until Sunday. The 20-runs/day budget and its 3-hour back-off are unchanged (owner decision; the softer back-off was not built then, see section 2o). Deploy needs an accumulator restart and a webapp restart, outside the 12:30-14:00 UTC release window.
 
 | Feature | Status | Where |
 |---|---|---|
@@ -298,29 +298,29 @@ Found while checking the PPI-day work. Branch `news-engine/next-fixes`, runbook 
 | Kalshi card odds stay current: a read is stored when the direction or the forecast (strike) changes, or any of the three odds moves 5 points or more from the last stored row. Before, only a direction change stored a row, so the card could show odds days old or against an old forecast | **Live 2026-12-15 12:44 SAST (merge ea11b48)** | `scoring/backtest_store.py` (`record_kalshi_read_if_changed`, `KALSHI_READ_MIN_CHANGE = 0.05`) |
 | Shock grading summary line: says the counts are cells and from how many alerts, pending as cells and alerts, and adds the detection-anchored right/wrong total of alerts detected since 2026-10-22 (the current lean method; older alerts were leaned differently). Display only | **Live 2026-12-15 12:44 SAST (merge ea11b48)** | `alerting/lean_grading.py` (`format_summary_line`, `cumulative_since_cutover`, `LEAN_METHOD_SINCE_UTC`), `alerting/reality_check.py` |
 
-### 2o. Tier 1 market readings — half-step correction and odds beside the calls (owner approved 2026-12-15)
+### 2o. Tier 1 odds branch (owner approved 2026-12-15, runbook `docs/tier1-odds-deploy.md`)
 
-Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged and not live**. Five additive nullable columns on `tier1_predictions`; no stored row is rewritten; the 70/30 weighting and all existing grading are unchanged.
+Branch `news-engine/tier1-odds`, everything after `c7c77e8`. Built and tested, **not merged and not live**. Deploy needs a webapp and an accumulator restart.
 
-| Feature | Status | Where |
-|---|---|---|
-| Half-step correction of the Kalshi implied median: a strike "above X" is placed at X + half a published step ("at least X" at X - half a step; the discrete Fed ladder is not moved). A release that already has an uncorrected Kalshi row keeps the old reading until it prints | Built on branch, not live | `webapp/tier1_market.py` (`survival_points`, `uses_legacy_strikes`, `HALF_STEP_TAG`), `data_layer/kalshi_feed.py` (`KalshiStrike.strike_type`), `scripts/capture_tier1.py` |
-| Market odds beside the Tier 1 calls, display only: hotter / in line / cooler against the forecast for the six Kalshi titles, CPI m/m and Core CPI m/m (Cleveland stays the graded call); above / below for NFP; odds only for Unemployment Rate. One-sided ladders show only the priced side and keep NO CALL. Re-stored when a probability moves 5 points or more | Built on branch, not live | `webapp/tier1_odds.py`, `webapp/tier1_odds_view.py`, `scripts/capture_tier1.py` (`run_odds`, `_capture_odds`), `scoring/backtest_store.py` (`record_tier1_odds`, `get_latest_tier1_odds_bulk`), `webapp/predictions_service.py` (`tier1_odds`), `dashboard/card-view-model.js`, `dashboard/card.js` |
-| Odds graded on their own Stats line: Brier score against the event's own base rate, "too few" under 20 prints, per event and pooled. Never part of Tier 1, News or Combined | Built on branch, not live | `webapp/stats_service.py` (`build_odds_score`, `OddsReading`), `webapp/app.py` (`odds`, `odds_all`), `stats/rows.js`, `stats/info.js` |
-| Odds rows are left out of every reader of calls: the dashboard call, history badge, conflict flag, Stats call of record, research CLI and all health checks | Built on branch, not live | `scoring/backtest_store.py`, `webapp/stats_service.py` (`_hand_logged_tier1_before`), `ops/health.py` (`_NOT_ODDS`) |
+#### Tier 1 market readings — half-step correction and odds beside the calls
 
-### 2p. Softer run back-off (owner approved 2026-12-15)
-
-Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged and not live**. Deploy needs an accumulator restart.
+Five additive nullable columns on `tier1_predictions`; no stored row is rewritten; the 70/30 weighting and all existing grading are unchanged.
 
 | Feature | Status | Where |
 |---|---|---|
-| After 20 accumulator runs in a rolling 24 h the floor between runs is 1 hour, was 3. The final hour stays exempt (every 5 minutes) and every sleep still ends at the start of the next final window. Diagnosis: all 13 release minutes since 2026-11-08 had 5-6 three-hour sleeps in the 24 h before them. Simulated cost: about 20% more runs a day (median 20 to 24) | Built on branch, not live | `scoring/backtest_accumulator.py` (`BUDGET_FALLBACK_INTERVAL_SECONDS`) |
+| Half-step correction of the Kalshi implied median: a strike "above X" is placed at X + half a published step ("at least X" at X - half a step; the discrete Fed ladder is not moved). A release that already has an uncorrected Kalshi row keeps the old reading until it prints | Built 2026-12-15, awaiting deploy | `webapp/tier1_market.py` (`survival_points`, `uses_legacy_strikes`, `HALF_STEP_TAG`), `data_layer/kalshi_feed.py` (`KalshiStrike.strike_type`), `scripts/capture_tier1.py` |
+| Market odds beside the Tier 1 calls, display only: hotter / in line / cooler against the forecast for the six Kalshi titles, CPI m/m and Core CPI m/m (Cleveland stays the graded call); above / below for NFP; odds only for Unemployment Rate. One-sided ladders show only the priced side and keep NO CALL. Re-stored when a probability moves 5 points or more | Built 2026-12-15, awaiting deploy | `webapp/tier1_odds.py`, `webapp/tier1_odds_view.py`, `scripts/capture_tier1.py` (`run_odds`, `_capture_odds`), `scoring/backtest_store.py` (`record_tier1_odds`, `get_latest_tier1_odds_bulk`), `webapp/predictions_service.py` (`tier1_odds`), `dashboard/card-view-model.js`, `dashboard/card.js` |
+| Odds graded on their own Stats line: Brier score against the event's own base rate, "too few" under 20 prints, per event and pooled. Never part of Tier 1, News or Combined | Built 2026-12-15, awaiting deploy | `webapp/stats_service.py` (`build_odds_score`, `OddsReading`), `webapp/app.py` (`odds`, `odds_all`), `stats/rows.js`, `stats/info.js` |
+| Odds rows are left out of every reader of calls: the dashboard call, history badge, conflict flag, Stats call of record, research CLI and all health checks | Built 2026-12-15, awaiting deploy | `scoring/backtest_store.py`, `webapp/stats_service.py` (`_hand_logged_tier1_before`), `ops/health.py` (`_NOT_ODDS`) |
+
+#### Softer run back-off
+
+| Feature | Status | Where |
+|---|---|---|
+| After 20 accumulator runs in a rolling 24 h the floor between runs is 1 hour, was 3. The final hour stays exempt (every 5 minutes) and every sleep still ends at the start of the next final window. Diagnosis: all 13 release minutes since 2026-11-08 had 5-6 three-hour sleeps in the 24 h before them. Simulated cost: about 20% more runs a day (median 20 to 24) | Built 2026-12-15, awaiting deploy | `scoring/backtest_accumulator.py` (`BUDGET_FALLBACK_INTERVAL_SECONDS`) |
 | Alpha Vantage article reserves | **Not built** (2026-12-15) | A live test showed `NEWS_SENTIMENT` is a Premium endpoint that refuses free keys, so a reserve would never be used |
 
-### 2q. "Direction unproven" label: US30 on growth releases (owner approved 2026-12-15)
-
-Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged and not live**. Deploy needs a webapp restart only.
+#### "Direction unproven" label: US30 on growth releases
 
 The engine reads strong growth data as bad for US30. Measured on 2026 releases, US30 moved that way 19 times in 32 (95% interval 42-74%), and 6 in 13 when the move was larger than usual. That is not enough to trust the rule and not enough to flip it, so the direction is shown exactly as before with a label beside it. Display only: stored directions, grading, the 70/30 weights and gold are unchanged. Review when growth releases with a larger-than-usual US30 move reach about 40.
 
@@ -328,11 +328,21 @@ Labelled titles: Advance GDP q/q, Prelim GDP q/q, Final GDP q/q, GDP q/q, Retail
 
 | Feature | Status | Where |
 |---|---|---|
-| One list of titles, the symbol and the label; a test fails when a newly mapped title is in neither that list nor the not-growth list | Built on branch, not live | `data_layer/direction_evidence.py`, `tests/test_direction_evidence.py` |
-| Dashboard card (both branches, other-event rows, card back), calendar date panel, History row, "why" panel and legend | Built on branch, not live | `webapp/predictions_service.py`, `webapp/app.py`, `webapp/static/js/` (`dashboard/`, `calendar/date-panel.js`, `history/table.js`) |
-| Stats Tier 1 and News rows, next-release card, Market reaction implied leans. The leaderboard shows no direction, so it has no label | Built on branch, not live | `webapp/static/js/stats/rows.js`, `stats/reaction.js` |
-| Command-line lists that print a US30 direction | Built on branch, not live | `scripts/confirm_backtest_outcomes.py`, `scripts/run_manual_sentiment_check.py` |
+| One list of titles, the symbol and the label; a test fails when a newly mapped title is in neither that list nor the not-growth list | Built 2026-12-15, awaiting deploy | `data_layer/direction_evidence.py`, `tests/test_direction_evidence.py` |
+| Dashboard card (both branches, other-event rows, card back), calendar date panel, History row, "why" panel and legend | Built 2026-12-15, awaiting deploy | `webapp/predictions_service.py`, `webapp/app.py`, `webapp/static/js/` (`dashboard/`, `calendar/date-panel.js`, `history/table.js`) |
+| Stats Tier 1 and News rows, next-release card, Market reaction implied leans. The leaderboard shows no direction, so it has no label | Built 2026-12-15, awaiting deploy | `webapp/static/js/stats/rows.js`, `stats/reaction.js` |
+| Command-line lists that print a US30 direction | Built 2026-12-15, awaiting deploy | `scripts/confirm_backtest_outcomes.py`, `scripts/run_manual_sentiment_check.py` |
 | Telegram | No change needed | No Telegram message carries a release direction |
+
+#### Causation Matrix workbook corrections
+
+Cell-by-cell list with proof for the owner: `docs/workbook-corrections-2026-12-15.md`. The engine does not read the workbook; the research task reads its export, `docs/tier1-methodology.md`.
+
+| Feature | Status | Where |
+|---|---|---|
+| PPI timing corrected: CPI comes first (11 of 12 cycles in 2026, checked against `event_history`), so PPI is not an early signal for the same month's CPI. Same error fixed in the methodology export and in the comment beside the precursor links | Built 2026-12-15, awaiting deploy | `docs/News_Engine_Causation_Matrix_v2.xlsx` (`POC_PPI_Leading_Indicators`), `scripts/export_tier1_methodology.py`, `docs/tier1-methodology.md`, `config/settings.py` (comment only) |
+| Evidence limits corrected: ISM Prices to PPI lowered to Likely; the fixed CPI-PCE gap rejected as a conversion rule; the claims study marked as tested on the unemployment rate, not payrolls; August 2026 CPI and PPI results filled in | Built 2026-12-15, awaiting deploy | Workbook tabs `POC_PPI_Leading_Indicators`, `POC_Core_PCE`, `POC_NFP_Leading_Indicators`, `Pending_Predictions_Log` |
+| Kalshi named as the live producer, confidence Likely, in the tab of each of its six titles, plus the owner decision in the roadmap tab. A test keeps the tabs and the code's Kalshi list in step | Built 2026-12-15, awaiting deploy | Workbook (six `POC_*` tabs, `Project_Roadmap`), `tests/test_workbook_corrections.py` |
 
 ---
 
