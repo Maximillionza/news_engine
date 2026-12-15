@@ -99,9 +99,21 @@ def test_native_sentiment_and_published_date_parsed_correctly():
     print("PASS\n")
 
 
-def test_combined_builder_includes_alpha_vantage_when_key_present():
-    print("=== build_all_preview_sources: includes Alpha Vantage when ALPHA_VANTAGE_API_KEY is set ===")
+def test_combined_builder_leaves_alpha_vantage_out_by_default_even_with_a_key():
+    print("=== build_all_preview_sources: Alpha Vantage is switched off, key or no key ===")
+    # Owner decision 2026-12-15: the news endpoint is premium-only.
+    assert rss_sources.ALPHA_VANTAGE_ENABLED is False
     with patch.object(rss_sources, "ALPHA_VANTAGE_API_KEY", "fake-key-for-test"):
+        names = [s.name for s in rss_sources.build_all_preview_sources()]
+    assert names == list(rss_sources.FREE_PREVIEW_FEEDS)
+    print("PASS\n")
+
+
+def test_combined_builder_includes_alpha_vantage_when_enabled_with_key():
+    print("=== build_all_preview_sources: includes Alpha Vantage when enabled and the key is set ===")
+    with patch.object(rss_sources, "ALPHA_VANTAGE_ENABLED", True), \
+            patch("data_layer.news_feed.AlphaVantageNewsSource.__init__.__defaults__", ("fake-key-for-test",)), \
+            patch.object(rss_sources, "ALPHA_VANTAGE_API_KEY", "fake-key-for-test"):
         sources = rss_sources.build_all_preview_sources()
         names = [s.name for s in sources]
         assert "alpha_vantage_news" in names
@@ -113,7 +125,8 @@ def test_combined_builder_includes_alpha_vantage_when_key_present():
 
 def test_combined_builder_excludes_alpha_vantage_when_key_absent():
     print("=== build_all_preview_sources: RSS-only when ALPHA_VANTAGE_API_KEY is not set ===")
-    with patch.object(rss_sources, "ALPHA_VANTAGE_API_KEY", ""):
+    with patch.object(rss_sources, "ALPHA_VANTAGE_ENABLED", True), \
+            patch.object(rss_sources, "ALPHA_VANTAGE_API_KEY", ""):
         sources = rss_sources.build_all_preview_sources()
         names = [s.name for s in sources]
         assert "alpha_vantage_news" not in names
@@ -554,7 +567,8 @@ if __name__ == "__main__":
     test_empty_query_maps_to_default_topics_not_sent_literally_empty()
     test_explicit_query_passed_through_unchanged()
     test_native_sentiment_and_published_date_parsed_correctly()
-    test_combined_builder_includes_alpha_vantage_when_key_present()
+    test_combined_builder_leaves_alpha_vantage_out_by_default_even_with_a_key()
+    test_combined_builder_includes_alpha_vantage_when_enabled_with_key()
     test_combined_builder_excludes_alpha_vantage_when_key_absent()
     test_av_fetch_raises_on_information_payload()
     test_av_fetch_raises_on_error_message_payload()
