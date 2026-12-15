@@ -288,6 +288,16 @@ Diagnosis: the nowcast_live line claimed a daily expectation (86400 s) while liv
 | `tier1_research.py done`: the research run's last step stamps the `tier1_research_done` heartbeat (ops DB only; exit 1 if the stamp fails) | **Live 2026-12-15 00:36 SAST (merge 3db6214)** (branch `news-engine/ppi-day`; needs the allow rule and SKILL.md STEP 6 from the deploy note) | `scripts/tier1_research.py` (`_record_done`), `ops/state.py` (`JOB_NAMES`) |
 | tier1_research amber "last run planned at <SAST> but never finished" when the plan heartbeat is more than 2 h newer than the done heartbeat and more than 2 h old; no done heartbeat yet = unknown, never amber (deploy day stays green) | **Live 2026-12-15 00:36 SAST (merge 3db6214)** (branch `news-engine/ppi-day`) | `ops/health.py` (`_unfinished_research_run`, `TIER1_RESEARCH_UNFINISHED_AFTER`) |
 
+### 2n. Follow-up fixes (2026-12-15)
+
+Found while checking the PPI-day work. Branch `news-engine/next-fixes`, runbook `docs/next-fixes-deploy.md`. No schema, weighting, grading or check-limit change.
+
+| Feature | Status | Where |
+|---|---|---|
+| Alpha Vantage keeps good articles: when the daily cap (or the ordinary-call reserve) refuses a call, or a live refetch fails, the last good response is served if it covers the window and is under 1 h old, never older; one visible redacted line; the failure is remembered beside the good entry, so the retry wait is unchanged (1 h, or 15 min in the final hour). Before, articles 16 minutes old were dropped just before a release | **Built 2026-12-15, awaiting deploy** | `data_layer/news_feed.py` (`AlphaVantageNewsSource.fetch`, `_serve_stale`) |
+| Kalshi card odds stay current: a read is stored when the direction or the forecast (strike) changes, or any of the three odds moves 5 points or more from the last stored row. Before, only a direction change stored a row, so the card could show odds days old or against an old forecast | **Built 2026-12-15, awaiting deploy** | `scoring/backtest_store.py` (`record_kalshi_read_if_changed`, `KALSHI_READ_MIN_CHANGE = 0.05`) |
+| Shock grading summary line: says the counts are cells and from how many alerts, pending as cells and alerts, and adds the detection-anchored right/wrong total of alerts detected since 2026-10-22 (the current lean method; older alerts were leaned differently). Display only | **Built 2026-12-15, awaiting deploy** | `alerting/lean_grading.py` (`format_summary_line`, `cumulative_since_cutover`, `LEAN_METHOD_SINCE_UTC`), `alerting/reality_check.py` |
+
 ---
 
 ## 3. Real accuracy, as of this review (not claimed, pulled live from `scoring/backtest_log.db`)

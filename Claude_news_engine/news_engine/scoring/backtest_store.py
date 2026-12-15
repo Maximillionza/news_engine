@@ -1269,6 +1269,27 @@ def get_latest_kalshi_read(
     )
 
 
+# Smallest move in any of p_higher / p_in_line / p_lower (probability, 0.05 = 5 points) that stores a new
+# Kalshi read on an unchanged direction and forecast; lower it for fresher card odds and more rows.
+KALSHI_READ_MIN_CHANGE = 0.05
+_KALSHI_READ_TOLERANCE = 1e-9  # float noise: a move of exactly 5 points counts, a re-parsed equal strike does not
+
+
+def _kalshi_read_unchanged(latest: KalshiReadRecord, read) -> bool:
+    """True when `read` says the same as the last stored row, so there is nothing to write."""
+    if latest.implied_direction != read.implied_direction:
+        return False
+    new_odds = [getattr(read, name, None) for name in ("p_higher", "p_in_line", "p_lower")]
+    if any(p is None for p in new_odds):
+        return True  # no three-way odds to compare: direction is the whole rule
+    old_odds = [latest.p_higher, latest.p_in_line, latest.p_lower]
+    if any(p is None for p in old_odds):
+        return False  # legacy single-strike row, replaced by the three-way read
+    if abs(latest.strike - read.strike) > _KALSHI_READ_TOLERANCE:
+        return False  # the forecast changed, so the odds answer a different question
+    return all(abs(new - old) < KALSHI_READ_MIN_CHANGE - _KALSHI_READ_TOLERANCE for new, old in zip(new_odds, old_odds))
+
+
 def record_kalshi_read_if_changed(
     conn: sqlite3.Connection,
     event_title: str,
@@ -1277,11 +1298,18 @@ def record_kalshi_read_if_changed(
     now: Optional[dt.datetime] = None,
 ) -> bool:
     """
-    Writes a new kalshi_reads row only if `read.implied_direction` differs
-    from the latest recorded read for this exact occurrence — same
-    "current read is the truth until the market moves it" principle as
+    Writes a new kalshi_reads row only if the read differs from the latest
+    recorded read for this exact occurrence — same "current read is the
+    truth until the market moves it" principle as
     record_print_prediction_if_changed(). Returns True if a row was
     written, False if skipped as unchanged.
+
+    "Differs" (next-fixes, 2026-12-15) means another direction, another
+    strike (the forecast the odds are measured against), or any of the
+    three odds moved by KALSHI_READ_MIN_CHANGE or more. Moves are measured
+    from the last STORED row, so a slow drift is written once it adds up.
+    Direction alone left the dashboard card showing odds days old. A read
+    without the three odds is still compared on direction only.
 
     One more case writes (2026-12-06): the latest row is an old
     single-strike read (p_in_line NULL) and this read carries the
@@ -1290,9 +1318,7 @@ def record_kalshi_read_if_changed(
     direction and be shown with the new wording.
     """
     latest = get_latest_kalshi_read(conn, event_title, event_time_utc)
-    new_split = getattr(read, "p_in_line", None) is not None
-    legacy_latest = latest is not None and latest.p_in_line is None
-    if latest is not None and latest.implied_direction == read.implied_direction and not (legacy_latest and new_split):
+    if latest is not None and _kalshi_read_unchanged(latest, read):
         return False
 
     read_at = now or dt.datetime.now(dt.timezone.utc)

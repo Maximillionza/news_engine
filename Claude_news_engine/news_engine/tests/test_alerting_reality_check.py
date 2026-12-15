@@ -233,6 +233,27 @@ def test_run_records_one_grading_run_and_summary_line(capsys):
     assert f"[lean_grading] {result['summary_line']}" in capsys.readouterr().out
 
 
+def test_summary_line_carries_the_total_since_the_lean_cutover():
+    conn = store.get_connection(":memory:")
+    detected = dt.datetime(2026, 12, 8, 12, 30, tzinfo=UTC)
+    for when in (detected, dt.datetime(2026, 10, 20, 12, 30, tzinfo=UTC)):       # the second predates the cutover
+        store.record_alert(
+            conn, headline="H", source="s", url="u", published_utc=when, detected_at_utc=when, category="energy",
+            severity="High", classification_method="rule_tier", rationale=None,
+            affected_symbols=[{"symbol": "XAUUSD", "channel": "safe_haven", "lean": "buy"}])
+    bars = {detected: 100.0, detected + dt.timedelta(minutes=5): 120.0, detected + dt.timedelta(hours=1): 120.0}
+    old = dt.datetime(2026, 10, 20, 12, 30, tzinfo=UTC)
+    bars.update({old: 100.0, old + dt.timedelta(minutes=5): 120.0})
+    with patch("alerting.reality_check.get_price_at", return_value=None):
+        result = run_reality_check(conn=conn, symbols=["XAUUSD"], baselines_by_symbol=BASELINES,
+                                   fetch_bars=lambda symbol, start, end: bars, now=dt.datetime(2026, 12, 13, 18, tzinfo=UTC))
+    line = result["summary_line"]
+    assert line.startswith("graded 4: right 4, wrong 0")
+    assert "(cells, from 2 alerts)" in line
+    assert "since 2026-10-22, detected: right 1, wrong 0 (cells, from 1 alert)" in line
+    assert store.latest_grading_run(conn)["summary_line"] == line
+
+
 def test_main_exit_code_1_on_fetch_failure(capsys):
     result = {"checked": 0, "mismatches": 0, "no_price_data": 0, "summary_line": "graded 0",
               "grading": {"fetch_failed": {"XAUUSD": "boom"}}}
