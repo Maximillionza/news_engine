@@ -310,12 +310,19 @@ test("odds: a one-sided ladder shows only the priced side, keeps NO CALL and nam
   assert.equal(vm.split, "hotter 28% | in line or cooler 72% (cannot be split)");
   assert.equal(vm.noCall, true);
   assert.equal(vm.leanLabel, null);
-  assert.equal(vm.note, "Kalshi has no tradable strike below the forecast");
+  assert.equal(vm.note, "Kalshi has no usable strike to split the rest");
   const top = buildTier1OddsViewModel({ ...ODDS, p_higher: null, p_in_line: null, p_lower: 0.7, status: "one_sided",
     lean: "lower" }, null);
   assert.equal(top.split, "cooler 70% | in line or hotter 30% (cannot be split)");
   assert.equal(top.leanLabel, null);
-  assert.equal(top.note, "Kalshi has no tradable strike above the forecast");
+  assert.equal(top.note, "Kalshi has no usable strike to split the rest");
+});
+
+test("odds: a revised forecast is named as old and the lean is dropped", () => {
+  const vm = buildTier1OddsViewModel({ ...ODDS, lean: "higher", forecast_changed: true }, CALL);
+  assert.equal(vm.heading, "Odds vs old forecast 0.3%");
+  assert.equal(vm.leanLabel, null);
+  assert.equal(vm.split, "hotter 22% | in line 38% | cooler 40%");
 });
 
 test("odds: NFP is above/below only, with the exact-forecast chance as a note and no in-line band", () => {

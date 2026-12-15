@@ -455,7 +455,8 @@ def build_predictions_payload(conn: sqlite3.Connection, backtest_conn: sqlite3.C
 
             # Market odds beside the call (2026-12-15). A separate field on purpose: tier1_prediction, the
             # conflict flag and the downgrade below never see them.
-            tier1_odds = odds_payload(tier1_odds_by_occurrence.get((event["title"], event_time_key)))
+            tier1_odds = odds_payload(
+                tier1_odds_by_occurrence.get((event["title"], event_time_key)), event["forecast"])
 
             # Confidence-only downgrade (never predicted_direction, never
             # the stored Tier1Prediction row) applied fresh per request,

@@ -265,7 +265,8 @@ def test_odds_payload_words_and_lean():
     _record(bt, [(0.2, 0.60), (0.3, 0.22)], NOW)
     payload = tv.odds_payload(bs.get_latest_tier1_odds(bt, "CPI m/m", CPI_RELEASE))
     assert payload == {
-        "forecast_text": "0.3%", "p_higher": pytest.approx(0.22), "p_in_line": pytest.approx(0.38),
+        "forecast_text": "0.3%", "forecast_changed": False,
+        "p_higher": pytest.approx(0.22), "p_in_line": pytest.approx(0.38),
         "p_lower": pytest.approx(0.40), "status": "full", "lean": None, "wording": "hot_cool", "odds_only": False,
         "read_at_utc": NOW.isoformat()}
     _record(bt, [(0.2, 0.90), (0.3, 0.80)], NOW + dt.timedelta(hours=1))
@@ -278,6 +279,15 @@ def test_odds_payload_words_and_lean():
     nfp = tv.odds_payload(bs.get_latest_tier1_odds(bt, "Non-Farm Employment Change", CPI_RELEASE))
     assert nfp["wording"] == "above_below" and nfp["lean"] == "higher"
     assert tv.odds_payload(None) is None
+
+
+def test_odds_payload_says_when_the_forecast_was_revised_after_the_read():
+    bt = bs.get_connection(":memory:")
+    _record(bt, [(0.2, 0.60), (0.3, 0.22)], NOW)
+    row = bs.get_latest_tier1_odds(bt, "CPI m/m", CPI_RELEASE)
+    assert tv.odds_payload(row, "0.4%")["forecast_changed"] is True
+    assert tv.odds_payload(row, "0.30%")["forecast_changed"] is False   # same number, other text
+    assert tv.odds_payload(row, None)["forecast_changed"] is False      # nothing to compare with
 
 
 # --- Stats: the odds' own line --------------------------------------------------------------------------

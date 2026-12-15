@@ -80,15 +80,16 @@ export function buildTier1OddsViewModel(odds, tier1) {
     split = `${words.higher} ${oddsPct(odds.p_higher)} | ${words.inLine} ${oddsPct(odds.p_in_line)} | ${words.lower} ${oddsPct(odds.p_lower)}`;
   } else if (odds.p_higher != null) {
     split = `${words.higher} ${oddsPct(odds.p_higher)} | ${words.inLine} or ${words.lower} ${oddsPct(1 - odds.p_higher)} (cannot be split)`;
-    note = "Kalshi has no tradable strike below the forecast";
+    note = "Kalshi has no usable strike to split the rest";
   } else {
     split = `${words.lower} ${oddsPct(odds.p_lower)} | ${words.inLine} or ${words.higher} ${oddsPct(1 - odds.p_lower)} (cannot be split)`;
-    note = "Kalshi has no tradable strike above the forecast";
+    note = "Kalshi has no usable strike to split the rest";
   }
   return {
-    heading: `Odds vs ${forecast}`, split,
+    // Odds read before a forecast revision stay visible, named as such and without a lean (2026-12-15).
+    heading: `Odds vs ${odds.forecast_changed ? "old forecast " : ""}${forecast}`, split,
     noCall: !tier1 && !odds.odds_only,
-    leanLabel: full && !odds.odds_only ? (ODDS_LEAN_LABELS[odds.lean] ?? "No clear side") : null,
+    leanLabel: full && !odds.odds_only && !odds.forecast_changed ? (ODDS_LEAN_LABELS[odds.lean] ?? "No clear side") : null,
     note,
     source: `Market odds, Kalshi, read ${sastText(odds.read_at_utc)}`,
   };

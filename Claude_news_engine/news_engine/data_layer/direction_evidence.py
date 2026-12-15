@@ -3,9 +3,11 @@ Where the engine's own direction rule has no support in the measured price moves
 
 The engine maps strong growth data to a lower US30 (the inverse rule gold also has). Measured over the 2026
 releases (5-minute move, one vote per release minute), US30 moved the way the rule says 19 times in 32 (95%
-interval 42-74%), and 6 in 13 when the move was larger than usual. That supports neither the rule nor its
-opposite, so the owner chose a label, not a flip (2026-12-15). Review when growth releases with a larger-than-usual
-US30 move reach about 40.
+interval 42-74%), and 6 in 13 when the move was larger than usual. Those counts cover a wider 25-title growth family
+(also Durable Goods, Housing Starts and others); for the titles the engine itself maps it was 8 in 13 (36-82%). That
+supports neither the rule nor its
+opposite, so the owner chose a label, not a flip (2026-12-15). Review when growth releases (same wider
+family) with a larger-than-usual US30 move reach about 40.
 
 DISPLAY ONLY. The stored direction, the grading, the 70/30 weights and gold never read this module. The server sends
 the label and every screen prints it as sent, so the titles, the symbol and the label live only here.

@@ -363,7 +363,7 @@ test("the card shows NO CALL beside one-sided odds, and a sibling's odds in its 
     const text = cardText({ ...branch, tier1_odds: ONE_SIDED });
     assert.ok(text.includes("Tier 1: NO CALL"), text);
     assert.ok(text.includes("Odds vs -0.1%: hotter 28% | in line or cooler 72% (cannot be split)"), text);
-    assert.ok(text.includes("Kalshi has no tradable strike below the forecast"), text);
+    assert.ok(text.includes("Kalshi has no usable strike to split the rest"), text);
     assert.ok(text.includes("Odds vs 4.2%: above 4.2% 45% | at 4.2% 35% | below 4.2% 20%"), text);
   }
 });
