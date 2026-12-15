@@ -8,7 +8,7 @@
 // docs/superpowers/specs/2026-09-11-frontend-rendering-refactor-design.md.
 
 import { directionLabel, directionClass, directionPct, tier1DirectionLabel } from "../format.js";
-import { NEWS_LOW_TRUST_NOTE } from "../stats/rows.js";
+import { NEWS_LOW_TRUST_NOTE, sastText } from "../stats/rows.js";
 
 export function buildArticlePredictionViewModel(pred, prevPred) {
   if (!pred) return null;
@@ -51,6 +51,46 @@ export function buildTier1PredictionViewModel(tier1, symbolForCard) {
     confidence: tier1.confidence,
     source: tier1.source,
     value: tier1.value,
+  };
+}
+
+// Display-only market odds beside the Tier 1 call (2026-12-15; server: webapp/tier1_odds_view.py). Words for the
+// three outcomes: NFP has no in-line band (nothing is invented for it) and "hotter" would misread unemployment.
+const ODDS_WORDS = {
+  hot_cool: () => ({ higher: "hotter", inLine: "in line", lower: "cooler" }),
+  above_below: (f) => ({ higher: `above ${f}`, inLine: `at ${f}`, lower: `below ${f}` }),
+  above_at_below: (f) => ({ higher: `above ${f}`, inLine: `at ${f}`, lower: `below ${f}` }),
+};
+const ODDS_LEAN_LABELS = { higher: "Leans hotter", lower: "Leans cooler", in_line: "Leans in line" };
+const oddsPct = (p) => `${Math.round(p * 100)}%`;
+
+// `tier1` is the event's call or null: odds never stand in for a call, so without one the card says NO CALL
+// (except for an odds-only title, which never has a call). No lean is named from a one-sided ladder.
+export function buildTier1OddsViewModel(odds, tier1) {
+  if (!odds) return null;
+  const forecast = odds.forecast_text;
+  const words = (ODDS_WORDS[odds.wording] ?? ODDS_WORDS.hot_cool)(forecast);
+  const full = odds.status === "full";
+  let split;
+  let note = null;
+  if (full && odds.wording === "above_below") {
+    split = `${words.higher} ${oddsPct(odds.p_higher)} | ${words.lower} ${oddsPct(odds.p_lower)}`;
+    note = `Exactly ${forecast} about ${oddsPct(odds.p_in_line)}`;
+  } else if (full) {
+    split = `${words.higher} ${oddsPct(odds.p_higher)} | ${words.inLine} ${oddsPct(odds.p_in_line)} | ${words.lower} ${oddsPct(odds.p_lower)}`;
+  } else if (odds.p_higher != null) {
+    split = `${words.higher} ${oddsPct(odds.p_higher)} | ${words.inLine} or ${words.lower} ${oddsPct(1 - odds.p_higher)} (cannot be split)`;
+    note = "Kalshi has no tradable strike below the forecast";
+  } else {
+    split = `${words.lower} ${oddsPct(odds.p_lower)} | ${words.inLine} or ${words.higher} ${oddsPct(1 - odds.p_lower)} (cannot be split)`;
+    note = "Kalshi has no tradable strike above the forecast";
+  }
+  return {
+    heading: `Odds vs ${forecast}`, split,
+    noCall: !tier1 && !odds.odds_only,
+    leanLabel: full && !odds.odds_only ? (ODDS_LEAN_LABELS[odds.lean] ?? "No clear side") : null,
+    note,
+    source: `Market odds, Kalshi, read ${sastText(odds.read_at_utc)}`,
   };
 }
 
@@ -169,6 +209,7 @@ export function buildOtherEventRowViewModel(e, symbolForCard, includeWhenLabel) 
     whenLabel: includeWhenLabel ? e.event_time_utc : null,
     essenceArticle: buildEssenceArticleViewModel(e),
     tier1Marker: buildOtherEventTier1MarkerViewModel(e.tier1_prediction, symbolForCard),
+    tier1Odds: buildTier1OddsViewModel(e.tier1_odds, e.tier1_prediction),
     hasConflict: !!e.tier1_sentiment_conflict,
     hasDowngrade: !!e.tier1_confidence_downgrade,
     downgradeDisplayedConfidence: e.tier1_confidence_downgrade?.displayed_confidence ?? null,
@@ -239,6 +280,7 @@ export function buildCardViewModel(symbolEntry, uiState = {}) {
   if (next.direction === "pending") {
     const articlePrediction = buildArticlePredictionViewModel(next.article_prediction, next.previous_article_prediction);
     const tier1Prediction = buildTier1PredictionViewModel(next.tier1_prediction, symbol);
+    const tier1Odds = buildTier1OddsViewModel(next.tier1_odds, next.tier1_prediction);
     const printPrediction = buildPrintPredictionViewModel(next.print_prediction);
     const kalshiRead = buildKalshiReadViewModel(next.kalshi_read);
     const trendSignal = buildTrendSignalViewModel(next.trend_signal);
@@ -254,7 +296,7 @@ export function buildCardViewModel(symbolEntry, uiState = {}) {
     // only `tier1Prediction` here missed that corner case (conflict/downgrade-
     // only), producing the wrong "Awaiting: <title>" heading instead of
     // "Awaiting essence score: <title>" when one of those two fires alone.
-    const hasAnySignal = !!(articlePrediction || tier1Prediction || tier1SentimentConflict
+    const hasAnySignal = !!(articlePrediction || tier1Prediction || tier1Odds || tier1SentimentConflict
       || tier1ConfidenceDowngrade || printPrediction || kalshiRead || trendSignal);
     return {
       symbol, isPending: true,
@@ -264,6 +306,7 @@ export function buildCardViewModel(symbolEntry, uiState = {}) {
       articlePrediction,
       articlePredictionConflict: articlePrediction ? null : buildArticlePredictionConflictViewModel(next.article_prediction_conflict),
       tier1Prediction,
+      tier1Odds,
       tier1SentimentConflict,
       tier1ConfidenceDowngrade,
       relevanceMagnitudeNote,
@@ -292,6 +335,7 @@ export function buildCardViewModel(symbolEntry, uiState = {}) {
     articlePrediction,
     articlePredictionConflict: articlePrediction ? null : buildArticlePredictionConflictViewModel(next.article_prediction_conflict),
     tier1Prediction: buildTier1PredictionViewModel(next.tier1_prediction, symbol),
+    tier1Odds: buildTier1OddsViewModel(next.tier1_odds, next.tier1_prediction),
     tier1SentimentConflict: buildTier1SentimentConflictViewModel(next.tier1_sentiment_conflict),
     tier1ConfidenceDowngrade: buildTier1ConfidenceDowngradeViewModel(next.tier1_confidence_downgrade),
     relevanceMagnitudeNote: buildRelevanceMagnitudeNoteViewModel(next.relevance_magnitude_note),

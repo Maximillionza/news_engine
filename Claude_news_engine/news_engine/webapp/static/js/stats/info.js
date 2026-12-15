@@ -130,12 +130,29 @@ function combinedLines(row, d, unit) {
   return out;
 }
 
+// Display-only market odds (2026-12-15): one information line under the Tier 1 readings, never part of a call.
+const ODDS_UNGRADED = {
+  one_sided: "only one side is priced", forecast_changed: "the forecast changed after the odds were read",
+  odds_only: "shown for information only", pending: "no actual yet",
+};
+function oddsLine(o) {
+  let split = `higher ${pct(o.p_higher)}, in line ${pct(o.p_in_line)}, lower ${pct(o.p_lower)}`;
+  if (o.status !== "full") {
+    split = o.p_higher != null ? `higher ${pct(o.p_higher)}, in line or lower ${pct(1 - o.p_higher)} (cannot be split)`
+      : `lower ${pct(o.p_lower)}, in line or higher ${pct(1 - o.p_lower)} (cannot be split)`;
+  }
+  const why = ODDS_UNGRADED[o.ungraded];
+  return `Kalshi odds vs ${o.forecast_text} (display only, not part of any call): ${split}, read ${sastText(o.read_at_utc)}`
+    + (why ? `; not graded: ${why}` : "");
+}
+
 // view is "tier1" (Tier 1 table) or "combined" (Combined table). Every served string is escaped.
 export function readingsHtml(row, view) {
   const d = row.detail || {};
   const unit = unitOf(d.forecast_text);
   const lines = [`Forecast: ${d.forecast_text ?? "—"}`, ...tier1Lines(row, d, unit, view)];
   if (view === "combined") lines.push(...combinedLines(row, d, unit));
+  if (view === "tier1" && row.odds) lines.push(oddsLine(row.odds));
   const criteria = tier1Criteria(row);
   return `<div class="info-panel readings"><strong>Readings: ${escapeHtml(row.event_title)}, `
     + `${escapeHtml(sastText(row.event_time_utc))}</strong>`

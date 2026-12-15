@@ -11,7 +11,7 @@ import { render } from "../../vendor/lit-html.js";
 import {
   articlePredictionTemplate, tier1PredictionTemplate, tier1SentimentConflictTemplate, tier1ConfidenceDowngradeTemplate,
   essenceArticleTemplate, otherEventsTemplate, cardTemplate,
-  relevanceMagnitudeNoteTemplate, otherEventRelevanceMagnitudeMarkerTemplate,
+  relevanceMagnitudeNoteTemplate, otherEventRelevanceMagnitudeMarkerTemplate, tier1OddsTemplate,
 } from "./card.js";
 import {
   buildArticlePredictionViewModel, buildTier1PredictionViewModel,
@@ -343,4 +343,32 @@ test("cardTemplate's flip-back panel renders articleProgressionContent's HTML as
   assert.ok(link, "expected articleProgressionContent's markup to render as a real <a> element, not escaped text");
   assert.equal(link.getAttribute("href"), "https://example.com");
   assert.ok(!progressionDiv.innerHTML.includes("&lt;div"), "must not render as escaped literal text");
+});
+
+// ---- display-only market odds (2026-12-15) ----
+const ONE_SIDED = { forecast_text: "-0.1%", p_higher: 0.28, p_in_line: null, p_lower: null, status: "one_sided", lean: null,
+  wording: "hot_cool", odds_only: false, read_at_utc: "2026-12-09T05:00:00+00:00" };
+
+function cardText(event) {
+  const when = "2099-01-01T13:30:00+00:00";
+  return renderText(cardTemplate(buildCardViewModel({ symbol: "XAUUSD", symbol_class: "metal", events: [
+    { event_title: "PPI m/m", event_time_utc: when, direction: "pending", ...event },
+    { event_title: "Unemployment Rate", event_time_utc: when, direction: "pending", tier1_odds: { ...ONE_SIDED,
+      forecast_text: "4.2%", p_higher: 0.45, p_in_line: 0.35, p_lower: 0.2, status: "full", wording: "above_at_below",
+      odds_only: true } }] }), noopFlipHandlers));
+}
+
+test("the card shows NO CALL beside one-sided odds, and a sibling's odds in its own row", () => {
+  for (const branch of [{}, { direction: "bullish", probability: 0.7 }]) {
+    const text = cardText({ ...branch, tier1_odds: ONE_SIDED });
+    assert.ok(text.includes("Tier 1: NO CALL"), text);
+    assert.ok(text.includes("Odds vs -0.1%: hotter 28% | in line or cooler 72% (cannot be split)"), text);
+    assert.ok(text.includes("Kalshi has no tradable strike below the forecast"), text);
+    assert.ok(text.includes("Odds vs 4.2%: above 4.2% 45% | at 4.2% 35% | below 4.2% 20%"), text);
+  }
+});
+
+test("no odds leaves the card without any odds markup", () => {
+  assert.equal(renderText(tier1OddsTemplate(null)), "");
+  assert.ok(!cardText({}).includes("Odds vs -0.1%"));
 });

@@ -72,6 +72,22 @@ export function tier1PredictionTemplate(vm) {
   </div>`;
 }
 
+// Display only: the market's odds around the forecast, beside the Tier 1 call and never in place of it.
+export function tier1OddsTemplate(vm) {
+  if (!vm) return html``;
+  return html`<div class="tier1-odds">
+    ${vm.noCall ? html`<div>🧮 Tier 1: <b>NO CALL</b></div>` : ""}
+    <div>🎲 ${vm.heading}: <b>${vm.split}</b></div>
+    ${vm.leanLabel ? html`<div>${vm.leanLabel}</div>` : ""}
+    <div class="meta-text-sm">${vm.source}${vm.note ? html`. ${vm.note}` : ""}</div>
+  </div>`;
+}
+
+export function otherEventTier1OddsMarkerTemplate(vm) {
+  if (!vm) return html``;
+  return html`<span class="other-event-tier1-odds">🎲 ${vm.heading}: ${vm.split}</span>`;
+}
+
 export function tier1SentimentConflictTemplate(vm) {
   if (!vm) return html``;
   return html`<div class="tier1-sentiment-conflict">
@@ -155,6 +171,7 @@ function otherEventRowTemplate(row) {
     <span class="other-event-title">${row.title}${row.whenLabel ? html` <span class="meta-text-sm">(${formatEventDateTime(row.whenLabel)})</span>` : html``}</span>
     ${essenceArticleTemplate(row.essenceArticle)}
     ${otherEventTier1MarkerTemplate(row.tier1Marker)}
+    ${otherEventTier1OddsMarkerTemplate(row.tier1Odds)}
     ${otherEventTier1ConflictMarkerTemplate(row.hasConflict)}
     ${otherEventTier1DowngradeMarkerTemplate(row.hasDowngrade, row.downgradeDisplayedConfidence)}
     ${otherEventRelevanceMagnitudeMarkerTemplate(row.relevanceMagnitudeNoteLabel)}
@@ -234,7 +251,7 @@ export function cardTemplate(vm, flipHandlers) {
           <div class="pending">${vm.pendingHeading}<br>
             <span class="meta-text">${formatEventDateTime(vm.eventTimeUtc)}</span></div>
           ${articlePredictionTemplate(vm.articlePrediction)}${articlePredictionConflictTemplate(vm.articlePredictionConflict)}
-          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
+          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1OddsTemplate(vm.tier1Odds)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
           ${printPredictionTemplate(vm.printPrediction)}${kalshiReadTemplate(vm.kalshiRead)}${trendSignalTemplate(vm.trendSignal)}
           ${otherEventsTemplate(vm.otherEvents)}${otherTrackedEventsTemplate(vm.otherTrackedEvents)}
         </div>
@@ -262,7 +279,7 @@ export function cardTemplate(vm, flipHandlers) {
           <div><div class="gauge-label ${vm.dirClass}">Essence: ${vm.directionLabel} ${vm.pct}%</div>
           <div class="meta-text">${vm.eventTitle}</div>
           ${articlePredictionTemplate(vm.articlePrediction)}${articlePredictionConflictTemplate(vm.articlePredictionConflict)}
-          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
+          ${tier1PredictionTemplate(vm.tier1Prediction)}${tier1OddsTemplate(vm.tier1Odds)}${tier1SentimentConflictTemplate(vm.tier1SentimentConflict)}${tier1ConfidenceDowngradeTemplate(vm.tier1ConfidenceDowngrade)}${relevanceMagnitudeNoteTemplate(vm.relevanceMagnitudeNote)}
           ${printPredictionTemplate(vm.printPrediction)}${kalshiReadTemplate(vm.kalshiRead)}</div></div>
         <div class="bull-bear-scale">${unsafeHTML(bullBearScaleSvg(vm.probability))}</div>
         ${otherEventsTemplate(vm.otherEvents)}${otherTrackedEventsTemplate(vm.otherTrackedEvents)}

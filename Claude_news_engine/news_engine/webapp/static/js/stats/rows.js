@@ -303,6 +303,26 @@ function rateText(r) {
   return `${Number(x.right || 0)} of ${Number(x.scored || 0)}${pct}`;
 }
 
+// Display-only market odds (2026-12-15): a Brier score beside the base rate's, apart from the methods above it.
+// The server decides when there are enough prints (`shown`).
+function oddsScoreText(o) {
+  const score = o.shown
+    ? `Brier ${Number(o.brier).toFixed(2)} vs ${Number(o.base_brier).toFixed(2)} for the base rate on ${Number(o.prints)} prints`
+    : `too few prints (${Number(o.prints)} of ${Number(o.min_prints)})`;
+  const skipped = [o.one_sided ? `${Number(o.one_sided)} one-sided` : "",
+    o.forecast_changed ? `${Number(o.forecast_changed)} with a later forecast` : ""].filter(Boolean);
+  return skipped.length ? `${score}; ${skipped.join(", ")}, not graded` : score;
+}
+
+function oddsScoreHtml(sb) {
+  if (!sb.odds) return "";
+  const all = sb.odds_all ? `<div>All events: ${oddsScoreText(sb.odds_all)}</div>` : "";
+  return '<div class="stats-odds meta-text-sm"><strong>Kalshi odds (display only, not part of any call)</strong>'
+    + `<div>This event: ${oddsScoreText(sb.odds)}</div>${all}`
+    + "<div>Brier score: how far the odds were from what happened, lower is better. Base rate: how often the event "
+    + "came in higher, in line or lower before.</div></div>";
+}
+
 export function scoreboardHtml(sb, unit) {
   const u = escapeHtml(unit || "");
   const rows = ["tier1", "news", "combined"].map((key) => {
@@ -320,6 +340,7 @@ export function scoreboardHtml(sb, unit) {
   return `<table class="stats-table"><tr><th>Method</th><th>Right calls</th><th>Directional only</th></tr>${rows}${baseline}</table>`
     + '<div class="meta-text-sm">Directional only: releases that came in higher or lower than forecast. '
     + 'Baseline: what always answering "in line" would score on the same releases.</div>'
+    + oddsScoreHtml(sb)
     + `<div class="meta-text-sm">${escapeHtml(sb.footnote || "")}</div>`;
 }
 

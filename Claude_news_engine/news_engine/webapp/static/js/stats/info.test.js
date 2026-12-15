@@ -163,3 +163,16 @@ test("Combined readings name the News call", () => {
   assert.ok(!lower.includes("article tone"));
   assert.ok(readingsHtml({ ...ROW, news_call: "higher", news_low_trust: true }, "combined").includes("News = article tone, not policy stance"));
 });
+
+test("readings: the market odds are one information line in the Tier 1 view, with why they are not graded", () => {
+  const odds = { p_higher: 0.22, p_in_line: 0.38, p_lower: 0.4, status: "full", forecast_text: "0.3%",
+    read_at_utc: "2026-10-13T05:00:00+00:00", ungraded: null };
+  const html = readingsHtml({ ...ROW, odds }, "tier1");
+  assert.ok(html.includes("Kalshi odds vs 0.3% (display only, not part of any call): higher 22%, in line 38%, lower 40%, read 2026-10-13 07:00 SAST"));
+  const oneSided = readingsHtml({ ...ROW, odds: { ...odds, p_in_line: null, p_lower: null, status: "one_sided",
+    ungraded: "one_sided" } }, "tier1");
+  assert.ok(oneSided.includes("higher 22%, in line or lower 78% (cannot be split)") && oneSided.includes("not graded: only one side is priced"));
+  assert.ok(readingsHtml({ ...ROW, odds: { ...odds, ungraded: "odds_only" } }, "tier1").includes("not graded: shown for information only"));
+  assert.ok(!readingsHtml({ ...ROW, odds }, "combined").includes("Kalshi odds"));
+  assert.ok(!readingsHtml(ROW, "tier1").includes("Kalshi odds"));
+});

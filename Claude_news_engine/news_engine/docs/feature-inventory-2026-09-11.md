@@ -298,6 +298,17 @@ Found while checking the PPI-day work. Branch `news-engine/next-fixes`, runbook 
 | Kalshi card odds stay current: a read is stored when the direction or the forecast (strike) changes, or any of the three odds moves 5 points or more from the last stored row. Before, only a direction change stored a row, so the card could show odds days old or against an old forecast | **Live 2026-12-15 12:44 SAST (merge ea11b48)** | `scoring/backtest_store.py` (`record_kalshi_read_if_changed`, `KALSHI_READ_MIN_CHANGE = 0.05`) |
 | Shock grading summary line: says the counts are cells and from how many alerts, pending as cells and alerts, and adds the detection-anchored right/wrong total of alerts detected since 2026-10-22 (the current lean method; older alerts were leaned differently). Display only | **Live 2026-12-15 12:44 SAST (merge ea11b48)** | `alerting/lean_grading.py` (`format_summary_line`, `cumulative_since_cutover`, `LEAN_METHOD_SINCE_UTC`), `alerting/reality_check.py` |
 
+### 2o. Tier 1 market readings — half-step correction and odds beside the calls (owner approved 2026-12-15)
+
+Branch `news-engine/tier1-odds`. Built and tested on the branch, **not merged and not live**. Five additive nullable columns on `tier1_predictions`; no stored row is rewritten; the 70/30 weighting and all existing grading are unchanged.
+
+| Feature | Status | Where |
+|---|---|---|
+| Half-step correction of the Kalshi implied median: a strike "above X" is placed at X + half a published step ("at least X" at X - half a step; the discrete Fed ladder is not moved). A release that already has an uncorrected Kalshi row keeps the old reading until it prints | Built on branch, not live | `webapp/tier1_market.py` (`survival_points`, `uses_legacy_strikes`, `HALF_STEP_TAG`), `data_layer/kalshi_feed.py` (`KalshiStrike.strike_type`), `scripts/capture_tier1.py` |
+| Market odds beside the Tier 1 calls, display only: hotter / in line / cooler against the forecast for the six Kalshi titles, CPI m/m and Core CPI m/m (Cleveland stays the graded call); above / below for NFP; odds only for Unemployment Rate. One-sided ladders show only the priced side and keep NO CALL. Re-stored when a probability moves 5 points or more | Built on branch, not live | `webapp/tier1_odds.py`, `webapp/tier1_odds_view.py`, `scripts/capture_tier1.py` (`run_odds`, `_capture_odds`), `scoring/backtest_store.py` (`record_tier1_odds`, `get_latest_tier1_odds_bulk`), `webapp/predictions_service.py` (`tier1_odds`), `dashboard/card-view-model.js`, `dashboard/card.js` |
+| Odds graded on their own Stats line: Brier score against the event's own base rate, "too few" under 20 prints, per event and pooled. Never part of Tier 1, News or Combined | Built on branch, not live | `webapp/stats_service.py` (`build_odds_score`, `OddsReading`), `webapp/app.py` (`odds`, `odds_all`), `stats/rows.js`, `stats/info.js` |
+| Odds rows are left out of every reader of calls: the dashboard call, history badge, conflict flag, Stats call of record, research CLI and all health checks | Built on branch, not live | `scoring/backtest_store.py`, `webapp/stats_service.py` (`_hand_logged_tier1_before`), `ops/health.py` (`_NOT_ODDS`) |
+
 ---
 
 ## 3. Real accuracy, as of this review (not claimed, pulled live from `scoring/backtest_log.db`)

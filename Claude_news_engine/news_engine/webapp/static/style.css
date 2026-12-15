@@ -144,6 +144,10 @@ nav .tab-btn.active { background: #222; color: #fff; border-color: #222; }
 .tier1-prediction.bullish { background: rgba(46, 125, 50, 0.10); color: var(--bullish); border: 1px solid rgba(46, 125, 50, 0.3); }
 .tier1-prediction.bearish { background: rgba(198, 40, 40, 0.10); color: var(--bearish); border: 1px solid rgba(198, 40, 40, 0.3); }
 .tier1-prediction.neutral { background: rgba(136, 136, 136, 0.10); color: var(--neutral); border: 1px solid rgba(136, 136, 136, 0.3); }
+/* Display-only market odds: dashed and uncoloured on purpose, so it never reads as a buy or sell call. */
+.tier1-odds { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; text-align: center; border: 1px dashed rgba(136, 136, 136, 0.5); }
+.other-event-tier1-odds { font-size: 12px; opacity: 0.85; }
+.stats-odds { margin-top: 8px; }
 /* Same warning palette as .article-prediction-conflict — same visual
    language for "a real disagreement exists here," different underlying
    question (Tier 1 vs sentiment itself, not co-released sentiment
