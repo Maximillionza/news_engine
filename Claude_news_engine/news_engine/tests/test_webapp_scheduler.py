@@ -782,6 +782,14 @@ def test_adaptive_interval_ignores_an_event_past_its_grace_window():
     print("PASS\n")
 
 
+def test_adaptive_interval_never_sleeps_past_the_start_of_the_final_hour():
+    print("=== adaptive interval: an hourly sleep is cut to one minute into the next final hour ===")
+    now = dt.datetime(2026, 8, 10, 12, 0, tzinfo=UTC_TZ)
+    assert scheduler.compute_adaptive_interval_seconds([_event_at(1.5, now=now)], now=now) == 31 * 60
+    assert scheduler.compute_adaptive_interval_seconds([_event_at(2, now=now)], now=now) == scheduler.RAMP_INTERVAL_SECONDS
+    print("PASS\n")
+
+
 def test_cooldown_refusal_retries_after_the_remaining_cooldown():
     print("=== scheduler: a fetch refused by the shared FF cooldown retries when the cooldown ends, not after an hour ===")
     from data_layer.calendar_feed import FetchCooldownError, MIN_FETCH_INTERVAL_SECONDS

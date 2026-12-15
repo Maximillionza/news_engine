@@ -115,7 +115,7 @@ def remove_symbol(ticker: str):
 @app.route("/api/calendar", methods=["GET"])
 def get_calendar():
     # No live fetch here at all — webapp/scheduler.py's background loop is
-    # the SOLE calendar fetcher (see its module docstring); this route just
+    # the SOLE writer of the calendar snapshot (see its comments); this route just
     # reads whatever it last persisted, instantly, regardless of the live
     # feed's health right now. `error` here means "nothing has ever been
     # fetched successfully yet" (fresh install, scheduler hasn't completed

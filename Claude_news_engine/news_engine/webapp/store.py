@@ -6,8 +6,8 @@ they share the same DB and open/close lifecycle:
   2. tracked_symbols — which tickers the dashboard currently tracks,
      added/removed via the API.
   3. calendar_snapshot — the current known-good calendar, persisted by
-     webapp/scheduler.py's background loop (the SOLE calendar fetcher —
-     see its module docstring) and read-only for API routes. Routes never
+     webapp/scheduler.py's background loop (the SOLE writer of it —
+     see its comments) and read-only for API routes. Routes never
      fetch live themselves: a request is answered from whatever's stored,
      instantly, regardless of the live feed's health at that moment. Per
      explicit product decision, a fetch that returns unchanged data does

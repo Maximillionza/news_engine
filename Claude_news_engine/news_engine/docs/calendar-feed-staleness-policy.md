@@ -14,6 +14,7 @@ Every event timestamp, forecast, previous, and actual value in this system ultim
 
 - A persisted, file-backed cooldown (`data_layer/.last_ff_fetch_at`, gitignored) enforces a 600-second minimum between ANY `fetch_calendar()` call, from ANY caller/process, surviving restarts — well under FF's hard 2-per-5-minutes limit, though still far more aggressive than FF's own "once a week" recommendation.
 - Every caller of `fetch_calendar()` fails open on any exception (including the cooldown's own `FetchCooldownError`) — a blocked or failed fetch keeps serving the last successfully persisted `calendar_snapshot`, never crashes a route or the scoring loop.
+- Since 2026-12-15 every good download is also saved to one shared file (`data_layer/.last_ff_calendar.json`, gitignored). When a process cannot download, it works from that copy while it is at most 30 minutes old, so one download serves both processes. The snapshot is stamped with the download time, not the time it was read.
 - `webapp/app.py`'s API routes never fetch live at all — they only ever read `webapp/store.py`'s persisted snapshot, so a live feed outage never blocks a request.
 
 ## What was missing, and what this pass adds

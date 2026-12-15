@@ -20,6 +20,7 @@ Stay clear of the hour before and after a High-impact release. PPI is 2026-12-15
 - "Direction unproven" label beside US30 on nine growth releases. The direction itself is unchanged.
 - Alpha Vantage news source off (`ALPHA_VANTAGE_ENABLED = False`): the news endpoint needs a paid plan. Scoring input is unchanged.
 - Accumulator: a cycle refused by the shared 600 s calendar cooldown retries 5 s after it ends, was a flat 15 minutes.
+- One shared copy of the calendar download (`data_layer/.last_ff_calendar.json`, git-ignored, created by the first download): a process that cannot download works from the other's copy if it is at most 30 minutes old. FF is still asked at most once per 600 s. The dashboard also wakes one minute into every final hour. Nothing to set up; on a rollback the old code ignores the file.
 - Workbook corrections, the methodology export and docs.
 
 Schema: five nullable columns on `tier1_predictions` in `scoring/backtest_log.db` (`p_higher`, `p_in_line`, `p_lower`, `p_source`, `p_status`). They are added by themselves the first time new code opens the database. Adding them twice does nothing, and stored rows are not touched. Nothing to backfill.
@@ -70,7 +71,7 @@ Then hard-refresh the dashboard (Ctrl+F5), so the browser takes the new script f
 
 - `GET http://localhost:5001/api/health` answers and nothing new is red.
 - Exactly one engine copy is running: the step 2 queries list one loop and its Python for each of the dashboard and the accumulator.
-- Accumulator window: the first cycle finishes without a traceback. If it logs "cycle skipped" because of the cooldown, the next cycle starts about 5 s after the 600 s end, not 15 minutes later. No `alpha_vantage_news` line appears.
+- Accumulator window: the first cycle finishes without a traceback. Within the 600 s cooldown it logs `using shared calendar from Ns ago` (the dashboard: `using the shared copy from HH:MM:SS UTC`). The first start after this deploy has no copy yet, so it may log "cycle skipped" instead; the next cycle then starts after 30 s or about 5 s after the 600 s end, not 15 minutes later. No `alpha_vantage_news` line appears.
 - Schema, read-only. Expect the five `p_` columns:
 
 ```
